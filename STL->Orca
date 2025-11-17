@@ -1,0 +1,2755 @@
+# Profile and Configuration Converter (SuperSlicer/PrusaSlicer to OrcaSlicer)
+
+This is a Perl script that will convert printer, print, and filament profile settings from PrusaSlicer and SuperSlicer INI files to JSON format for use with OrcaSlicer. 
+
+## Table of Contents
+
+- [Features](#features)
+- [Limitations and Known Issues](#limitations-and-known-issues)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Usage](#usage)
+- [A Note About Printer Profiles](#a-note-about-printer-profiles)
+- [Command-Line Options](#command-line-options)
+- [Contributing](#contributing)
+- [License](#license)
+
+## Features
+
+- Converts PrusaSlicer and SuperSlicer printer, print, and filament INI files to OrcaSlicer JSON
+- Can convert an entire config bundle using the `--input` option
+- Interactive mode autodetecs your SuperSlicer, PrusaSlicer, and OrcaSlicer installations and asks you what you want to convert
+- Advanced mode uses command-line options to specify parameters and can be used to batch-process multiple files without user interaction
+- Supports wildcard input patterns to batch process multiple files at once
+- Autodetects the type of the input config file and converts it appropriately
+- Won't clobber existing output files by default
+- Can "merge" new parameters into an existing .json file without modifying the existing data. This is useful when OrcaSlicer is updated to implement additional parameters from SuperSlicer/PrusaSlicer. Existing or previously converted .json files can be updated to include parameters from a SuperSlicer/PrusaSlicer .ini file that aren't already there, without affecting any of the data that is already present.
+
+## Limitations and Known Issues
+
+### General
+- At the moment the script only supports FDM/FFF printers, print profiles, and filaments (i.e. any profiles in the "printer," "print," or "filament" subdirectories of your SuperSlicer/PrusaSlicer installation). SLA profiles (such as located in the "sla_material" and "sla_print" subdirectories) are not currently supported.
+- Currently, .json files created by this script probably will **not** import using OrcaSlicer's `Import-->Import Configs...` function. By default, this script puts the converted .json files directly into OrcaSlicer's config folder and they should appear after you reload OrcaSlicer.
+- If the source profile contains custom gcode, this script will carry it over verbatim and will **not** attempt to rewrite it to comply with OrcaSlicer's conventions for "placeholders" and the like. Depending on your custom gcode, slicing may fail unless you manually update these fields to use OrcaSlicer placeholders and conventions.
+- SuperSlicer and PrusaSlicer have a lot of settings that aren't supported (yet) in OrcaSlicer, so these are ignored.
+- OrcaSlicer has some settings that don't have direct counterparts in PrusaSlicer and SuperSlicer. Where possible, this script will try to come up with reasonable values based on the parameters in the input file, but will otherwise ignore those parameters so OrcaSlicer will use its defaults.
+- OrcaSlicer won't accept a .json file unless it contains a `version` key. At the moment, this script hardcodes a value of "1.6.0.0" for this key. I don't know if this is relevant for general usage.
+
+### Filament Profiles
+- OrcaSlicer does not allow `filament_max_volumetric_speed` to be zero like PrusaSlicer and SuperSlicer do. So when importing a filament profile that has this parameter set to zero, the script will use a reasonable default value instead.
+- The script will carry over the `inherits` parameter if it exists in the source profile, but I have not been able to test this because none of my profiles "inherit" from other profiles. If your profiles rely on inheritance, the behavior in OrcaSlicer might be unpredictable.
+
+### Print Profiles
+- SuperSlicer and (to a lesser extent) PrusaSlicer have many print parameters that can be entered as either an absolute value or as a percentage of some other value. In the majority of cases, OrcaSlicer requires these parameters to be given as absolute values. Currently this script will handle the necessary conversions and calculations, but be aware that if you are used to using these percent-based values, many setting will no longer "scale" in OrcaSlicer when other settings are adjusted.
+- The script will carry over the `inherits` parameter if it exists in the source profile, but I have not been able to test this because none of my profiles "inherit" from other profiles. If your profiles rely on inheritance, the behavior in OrcaSlicer might be unpredictable.
+
+### Printer Profiles
+- See [A Note About Printer Profiles](#a-note-about-printer-profiles).
+- Currently OrcaSlicer doesn't support multiple extruders. If you are converting a Super/PrusaSlicer profile for a printer with multiple extruders, the corresponding "machine" in OrcaSlicer will use the settings from the first extruder in the source .ini file.
+- Super/PrusaSlicer have separate custom g-code fields for "Tool change G-code" and "Color Change G-code," while OrcaSlicer only has one such field called "Change filament G-code." Currently this script will populate the "Change filament G-code" with the contents of "Tool change G-code" from the source profile. A future version of the script may add a command-line option to use the contents of "Color Change G-code" instead.
+
+## Requirements
+
+- Perl 5.10 or later
+- The following Perl modules:
+  - Getopt::Long
+  - File::Basename
+  - File::Glob
+  - File::HomeDir
+  - Path::Class
+  - Path::Tiny
+  - String::Escape
+  - Term::Choose
+  - Term::Form::ReadLine
+  - Text::SimpleTable
+  - JSON::XS
+
+## Installation
+
+1. Make sure you have Perl installed on your system. You can check the version by running the following command:
+
+    ```
+    perl -v
+    ```
+
+   - On Windows I use [Strawberry Perl](https://strawberryperl.com/).
+
+2. Install the required Perl modules using CPAN or your system's package manager. For example, if you're using CPAN:
+
+    ```
+    cpan Getopt::Long File::Basename File::Glob File::HomeDir Path::Class Path::Tiny String::Escape Term::Choose Term::Form::ReadLine Text::SimpleTable JSON::XS
+    ```
+
+3. Clone this repository or download the script directly from GitHub.
+
+    ```
+    git clone https://github.com/theophile/SuperSlicer_to_Orca_scripts.git
+    ```
+
+## Usage
+
+For interactive mode, run the `superslicer_to_orca.pl` script with no command-line options:
+```
+perl superslicer_to_orca.pl
+```
+The script will then guide you through the process of selecting which profiles you'd like to convert and will prompt you for any additional information it needs. Afterwards, you'll see a summary screen telling you how everything went.
+
+Optionally, you can use command-line options to tell the script what you'd like to do and what settings to use, in which case it will only prompt you for information you haven't specified. For example:
+
+```
+perl superslicer_to_orca.pl --input <PATTERN> --outdir <DIRECTORY> [OPTIONS]
+```
+
+On my Windows-based system, the following command will batch convert all my SuperSlicer filament profiles without overwriting any existing files and the newly converted filament profiles will all appear in OrcaSlicer the next time it is started:
+
+```
+perl superslicer_to_orca.pl --input C:\Users\%USERNAME%\AppData\Roaming\SuperSlicer\filament\*.ini --outdir C:\Users\%USERNAME%\AppData\Roaming\OrcaSlicer\ --on-existing skip
+```
+
+>[!IMPORTANT]
+>If an input filename contain spaces, you need to enclose it in quotes or you will get errors.
+
+## A Note About Printer Profiles
+What Super/PrusaSlicer calls a "printer," OrcaSlicer calls a "machine." Super/PrusaSlicer stores some printer data (mostly related to network access to the printer) in a separate "physical printer" .ini file located in the `physical_printer` subdirectory. OrcaSlicer stores that network data in the main "machine" .json file, but network access still will not be enabled unless the "machine" is linked (via the `inherits` parameter) to a printer that has been selected and configured from the available system presets in OrcaSlicer.
+
+If you want to have any kind of network access to your converted printer/machine profile, then before using this script, open OrcaSlicer and make sure your target printer appears under the heading `System presets` in your printers list.
+
+Then rerun the script. It will prompt you to select from the detected "physical printer" profiles. Altneratively, you can use the `--physical-printer` flag to specify the location of the .ini file for the physical printer you want to use.
+
+## Command-Line Options
+
+The script accepts the following command-line options:
+
+- `--input <PATTERN>`: Specifies the input PrusaSlicer or SuperSlicer INI file(s). Use this option to bypass the interactive profile selector. You can use wildcards to specify multiple files. (Optional)
+- `--outdir <DIRECTORY>`: Specifies the ROOT OrcaSlicer settings directory. (Optional) If this is not specified, the script will default to the typical location, which is:
+  - in Windows:
+    ```
+    C:\Users\%USERNAME%\AppData\Roaming\OrcaSlicer
+    ```
+  - in MacOS:
+    ```
+    ~/Library/Application Support/OrcaSlicer
+    ```
+  - in Linux:
+    ```
+    ~/.config/OrcaSlicer
+    ```
+- `--nozzle-size <DECIMAL>`: For print profiles, specifies the diameter (in mm) of the nozzle the print profile is intended to be used with (e.g. --nozzle-size 0.4). If this is not specified, the script will prompt you to enter a nozzle size when converting print profiles. (Optional)
+- `--physical-printer <PATTERN>`: Specifies the INI file for the corresponding "physical printer" when converting printer config files. If this option is not used, the script will give you a choice among detected "physical printer" profiles. See [A Note About Printer Profiles](#a-note-about-printer-profiles) for more information. (Optional)
+- `--on-existing <CHOICE>`: Forces the behavior when an output file already exists. Valid choices are: `skip` to leave all existing files alone, `overwrite` to overwrite all existing output files, and `merge` to merge new key/value pairs into all existing output files while leaving existing key/value pairs unmodified. (Optional)
+- `--force-output`: Forces the script to output the converted JSON files to the output directory specified with `--outdir`. Use this option if you do not want the new files to be placed in your OrcaSlicer settings folder. (Optional)
+- `-h`, `--help`: Displays usage information.
+
+
+## Contributing
+
+Contributions to this project are welcome! If you find any issues or have suggestions for improvements, please open an issue or submit a pull request.
+
+## License
+
+This script is licensed under the GNU General Public License v3.0.
+
+
+
+#!/usr/bin/perl
+use strict;
+use warnings;
+no warnings "exiting";
+
+use Getopt::Long;
+use File::Basename;
+use File::Glob ':glob';
+use File::HomeDir;
+use Path::Class;
+use Path::Tiny;
+use String::Escape qw(unbackslash);
+use Term::Choose;
+use Term::Form::ReadLine;
+use Text::SimpleTable;
+use JSON::XS;
+
+# Constants
+my $ORCA_SLICER_VERSION = '1.6.0.0';
+
+# Subroutine to print usage instructions and exit
+sub print_usage_and_exit {
+    my $usage = <<'END_USAGE';
+Usage: $0 [options]
+
+Options:
+  --input <PATTERN>             Specifies the input PrusaSlicer or SuperSlicer
+                                INI file(s). Use this option to bypass
+                                the interactive profile selector. You can use 
+                                wildcards to specify multiple files. You may also
+                                pass multiple space-separated arguments to this
+                                option to specify multiple filenames. Any file
+                                path(s) containing a space must be enclosed in
+                                quotes. (Optional)
+
+  --outdir <DIRECTORY>          Specifies the ROOT OrcaSlicer settings directory.
+                                (Optional) If this is not specified, the script will
+                                default to the typical location, which is:      
+                   in Windows:  C:\Users\%USERNAME%\AppData\Roaming\OrcaSlicer
+                     in MacOS:  ~/Library/Application Support/OrcaSlicer
+                     in Linux:  ~/.config/OrcaSlicer
+
+  --nozzle-size <DECIMAL>       For print profiles, specifies the diameter (in 
+                                mm) of the nozzle the print profile is
+                                intended to be used with (e.g. --nozzle-size
+                                0.4). If this is not specified, the script will
+                                prompt you to enter a nozzle size when converting
+                                print profiles. (Optional)
+
+  --physical-printer <PATTERN>  Specifies the INI file for the corresponding
+                                "physical printer" when converting printer
+                                config files. If this option is not used, the
+                                script will give you a choice among detected
+                                "physical printer" profiles. (Optional)
+
+  --on-existing <CHOICE>        Forces the behavior when an output file already
+                                exists. Valid choices are: "skip" to leave all 
+                                existing files alone, "overwrite" to overwrite all 
+                                existing output files, and "merge" to merge new
+                                key/value pairs into all existing output files
+                                while leaving existing key/value pairs unmodified.
+                                (Optional)
+
+  --force-output                Forces the script to output the converted JSON
+                                files to the output directory specified with 
+                                '--outdir'. Use this option if you do not want 
+                                the new files to be placed in your OrcaSlicer 
+                                settings folder. (Optional)
+
+  -h, --help                    Displays this usage information.
+END_USAGE
+
+    print $usage;
+    exit(1);
+}
+
+# Initialize variables to store command-line options
+my @input_files;
+
+# Mapping of system directories by OS and ini type
+my %system_directories = (
+    os => {
+        'linux'   => ['.config'],
+        'MSWin32' => [ 'AppData', 'Roaming' ],
+        'darwin'  => [ 'Library', 'Application Support' ]
+    },
+    input => {
+        'Filament' => 'filament',
+        'Print'    => 'print',
+        'Printer'  => 'printer'
+    },
+    output => {
+        'filament' => [ 'user', 'default', 'filament' ],
+        'print'    => [ 'user', 'default', 'process' ],
+        'printer'  => [ 'user', 'default', 'machine' ]
+    }
+);
+
+my %illegal_chars = (
+    'MSWin32' => qr/[<>:"\/\\|?*\x00-\x1F]/,
+    'darwin'  => qr/[:]/,
+    'linux'   => qr[/],
+);
+
+my %status = (
+    force_out        => 0,
+    legacy_overwrite => 0,
+    max_temp         => 0,
+    interactive_mode => 0,
+    slicer_flavor    => undef,
+    ini_type         => undef,
+    profile_name     => undef,
+    ironing_type     => undef,
+    iterations_left  => undef,
+    dirs             => {
+        output => undef,
+        data   =>
+          dir( File::HomeDir->my_home, @{ $system_directories{'os'}{$^O} } ),
+        slicer => undef,
+        temp   => undef,
+    },
+    to_var => {
+        external_perimeters_first => undef,
+        infill_first              => undef,
+        ironing                   => undef,
+    },
+    reset => {
+        on_existing                   => 0,
+        physical_printer              => 0,
+        nozzle_size                   => 0,
+        inherits                      => 0,
+        compatible_printers_condition => 0,
+        compatible_prints_condition   => 0
+    },
+    value => {
+        on_existing                   => undef,
+        physical_printer              => undef,
+        nozzle_size                   => undef,
+        inherits                      => undef,
+        compatible_printers_condition => undef,
+        compatible_prints_condition   => undef
+    }
+);
+
+# Parse command-line options
+GetOptions(
+    "input:s{1,}"        => \@input_files,
+    "outdir:s"           => \$status{dirs}{output},
+    "overwrite"          => \$status{legacy_overwrite},
+    "on-existing:s"      => \$status{value}{on_existing},
+    "nozzle-size"        => \$status{value}{nozzle_size},
+    "physical-printer:s" => \$status{value}{physical_printer},
+    "force-output"       => \$status{force_out},
+    "h|help"             => sub { print_usage_and_exit(); },
+) or die("Error in command-line arguments.\n");
+
+# Make sure --on-existing was given a valid choice
+my %on_existing_opts = (
+    skip      => 'LEAVE IT ALONE',
+    merge     => 'MERGE NEW PARAMETERS',
+    overwrite => 'OVERWRITE'
+);
+
+if ( defined $status{value}{on_existing} ) {
+    if ( exists $on_existing_opts{ $status{value}{on_existing} } ) {
+        $status{value}{on_existing} =
+          $on_existing_opts{ $status{value}{on_existing} };
+    }
+    else {
+        die(    "Invalid value for --on-existing: $status{value}{on_existing}."
+              . " Valid values are 'skip', 'merge', and 'overwrite'.\n" );
+    }
+}
+
+# Handle deprecated --overwrite option to maintain compatibility
+$status{value}{on_existing} = $on_existing_opts{overwrite}
+  if $status{legacy_overwrite};
+
+# Set default output directory if not specified
+$status{dirs}{output} //= dir( $status{dirs}{data}, 'OrcaSlicer' );
+
+# Subroutine to verify output directory before writing
+sub check_output_directory {
+    my ($directory) = @_;
+    my $die_msg = "\nOutput directory $directory cannot be found.\n";
+    unless ($status{force_out}) {
+        $die_msg =
+            $die_msg
+          . "Are you sure that " . $status{dirs}{output} . " is the correct "
+          . "ROOT directory of your OrcaSlicer installation?\n(Run this "
+          . "script with the -h flag for more info.\n";
+    }
+
+    # Check if the output directory exists...
+    unless ( -d $directory ) {
+        die($die_msg);
+    }
+
+    # ...and is writable
+    unless ( -w $directory ) {
+        die("Output directory $directory is not writable.\n");
+    }
+}
+
+# Initialize tracking variables and a hash to store translated data
+my %new_hash        = ();
+my %converted_files = ();
+
+# Helper subroutine to check if a value is a decimal
+sub is_decimal {
+    my $value = shift;
+    return defined $value && $value =~ /^[+-]?\d+(\.\d+)?$/;
+}
+
+# Helper subroutine to check if a value is a percentage
+sub is_percent {
+    my $value = shift;
+    return defined $value && $value =~ /^[+-]?\d+(\.\d+)?%$/;
+}
+
+# Helper subroutine to remove percent symbol and convert to numeric value
+sub remove_percent {
+    my $value = shift;
+    $value =~ s/%$// if defined $value;
+    return $value;
+}
+
+# Helper subroutine to convert comma-separated strings to array of values
+sub multivalue_to_array {
+    my ($input_string) = @_;
+    return () unless defined $input_string;
+    my $delimiter = $input_string =~ /,/ ? ',' : ';';
+    return split( /$delimiter/, $input_string );
+}
+
+# Subroutine to check if input file is a config bundle
+sub is_config_bundle {
+    my ($file_path)     = @_;
+    my $file            = file($file_path);
+    my $bundle_detected = $file->slurp() =~ /\[\w+:[\w\s\+\-]+\]/ ? 1 : 0;
+    if ($bundle_detected) {
+        $status{dirs}{temp}   = dir( Path::Tiny->tempdir );
+        $status{dirs}{slicer} = $status{dirs}{temp};
+        $status{dirs}{slicer}->subdir('physical_printer')->mkpath;
+    }
+    return $bundle_detected;
+}
+
+# Subroutine to process a config bundle and split it up into temporary
+# individual .ini files for conversion
+sub process_config_bundle {
+    my $file           = file(@_)->slurp();
+    my ($header_line)  = $file =~ /^(# generated[^\n]*)/m;
+    my @file_objects;
+
+    # Find line in the form [profile_type:profile_name], and treat everything
+    # between that and the next such line as profile_content
+    while ( $file =~ /\[([\w\s\+\-]+):([^\]]+)\]\n(.*?)\n(?=\[|$)/sg ) {
+        my ( $profile_type, $profile_name, $profile_content ) = ( $1, $2, $3 );
+        my $physical_printer_profile = ( $profile_type eq "physical_printer" );
+        my $illegal_regex            = $illegal_chars{$^O} // qr/[\x00-\x1F]/;
+        my $temp_filename            = $profile_name;
+        $temp_filename =~ s/$illegal_regex//g;
+        if ( path( $status{dirs}{temp}, "$temp_filename.ini" )->exists ) {
+            $temp_filename = $profile_type . "_" . $temp_filename;
+        }
+        my $temp_file =
+          ($physical_printer_profile)
+          ? file( $status{dirs}{slicer}->subdir('physical_printer'),
+            "$temp_filename.ini" )
+          : file( $status{dirs}{temp}, "$temp_filename.ini" );
+        $temp_file->spew( "$header_line\n\n"
+              . "ini_type = $profile_type\n"
+              . "profile_name = $profile_name\n"
+              . "$profile_content" );
+        push @file_objects, $temp_file unless $physical_printer_profile;
+    }
+    return @file_objects;
+}
+
+# Subroutine to translate the feature print sequence settings
+sub evaluate_print_order {
+    my ( $external_perimeters_first, $infill_first ) = @_;
+    if ( !$external_perimeters_first && !$infill_first ) {
+        return "inner wall/outer wall/infill";
+    }
+    if ( $external_perimeters_first && !$infill_first ) {
+        return "outer wall/inner wall/infill";
+    }
+    if ( !$external_perimeters_first && $infill_first ) {
+        return "infill/inner wall/outer wall";
+    }
+    if ( $external_perimeters_first && $infill_first ) {
+        return "infill/outer wall/inner wall";
+    }
+
+    # Default if we somehow fall through to this point
+    return "inner wall/outer wall/infill";
+}
+
+# Subroutine to translate the ironing type settings
+sub evaluate_ironing_type {
+    my ( $ironing, $ironing_type ) = @_;
+    if ( defined $ironing && $ironing ) {
+        return defined $ironing_type ? $ironing_type : "no ironing";
+    }
+    return "no ironing";
+}
+
+sub percent_to_float {
+    my ($subject_value) = @_;
+    return $subject_value if ( !is_percent($subject_value) );
+    my $new_float = remove_percent($subject_value) / 100;
+    return ( $new_float > 2 ) ? '2' : "" . $new_float;
+}
+
+# Subroutine to convert percentage value to millimeters
+sub percent_to_mm {
+    my ( $mm_comparator, $percent_param ) = @_;
+    return undef unless ( defined $mm_comparator && defined $percent_param );
+    return undef if $mm_comparator eq '' || $percent_param eq '';
+    return $percent_param if !is_percent($percent_param);
+    return undef          if is_percent($mm_comparator);
+    return "" . ( $mm_comparator * ( remove_percent($percent_param) / 100 ) );
+}
+
+# Subroutine to convert millimeter values to percentage
+sub mm_to_percent {
+    my ( $mm_comparator, $mm_param ) = @_;
+    return $mm_param if is_percent($mm_param);
+    return undef     if is_percent($mm_comparator);
+    return ( ( $mm_param / $mm_comparator ) * 100 ) . "%";
+}
+
+# Define parameter mappings for translating the source INI settings
+# to OrcaSlicer JSON keys
+my %parameter_map = (
+    'print' => {
+        arc_fitting                     => 'enable_arc_fitting',
+        bottom_solid_layers             => 'bottom_shell_layers',
+        bottom_solid_min_thickness      => 'bottom_shell_thickness',
+        bridge_acceleration             => 'bridge_acceleration',
+        bridge_angle                    => 'bridge_angle',
+        bridge_overlap_min              => 'bridge_density',
+        dont_support_bridges            => 'bridge_no_support',
+        bridge_speed_internal           => 'internal_bridge_speed',
+        brim_ears                       => 'brim_ears',
+        brim_ears_detection_length      => 'brim_ears_detection_length',
+        brim_ears_max_angle             => 'brim_ears_max_angle',
+        brim_separation                 => 'brim_object_gap',
+        brim_width                      => 'brim_width',
+        brim_speed                      => 'skirt_speed',
+        compatible_printers_condition   => 'compatible_printers_condition',
+        compatible_printers             => 'compatible_printers',
+        default_acceleration            => 'default_acceleration',
+        overhangs                       => 'detect_overhang_wall',
+        thin_walls                      => 'detect_thin_wall',
+        draft_shield                    => 'draft_shield',
+        first_layer_size_compensation   => 'elefant_foot_compensation',
+        elefant_foot_compensation       => 'elefant_foot_compensation',
+        enable_dynamic_overhang_speeds  => 'enable_overhang_speed',
+        extra_perimeters_on_overhangs   => 'extra_perimeters_on_overhangs',
+        extra_perimeters_odd_layers     => 'alternate_extra_wall',
+        wipe_tower                      => 'enable_prime_tower',
+        wipe_speed                      => 'wipe_speed',
+        ensure_vertical_shell_thickness => 'ensure_vertical_shell_thickness',
+        gap_fill_min_length             => 'filter_out_gap_fill',
+        gcode_comments                  => 'gcode_comments',
+        gcode_label_objects             => 'gcode_label_objects',
+        machine_limits_usage            => 'emit_machine_limits_to_gcode',
+        infill_anchor_max               => 'infill_anchor_max',
+        infill_anchor                   => 'infill_anchor',
+        fill_angle                      => 'infill_direction',
+        infill_overlap                  => 'infill_wall_overlap',
+        infill_first                    => 'is_infill_first',
+        inherits                        => 'inherits',
+        extrusion_width                 => 'line_width',
+        extrusion_multiplier            => 'print_flow_ratio',
+        first_layer_acceleration        => 'initial_layer_acceleration',
+        first_layer_extrusion_width     => 'initial_layer_line_width',
+        first_layer_height              => 'initial_layer_print_height',
+        interface_shells                => 'interface_shells',
+        perimeter_extrusion_width       => 'inner_wall_line_width',
+        seam_gap                        => 'seam_gap',
+        solid_infill_acceleration       => 'internal_solid_infill_acceleration',
+        solid_infill_extrusion_width    => 'internal_solid_infill_line_width',
+        ironing_flowrate                => 'ironing_flow',
+        ironing_spacing                 => 'ironing_spacing',
+        ironing_speed                   => 'ironing_speed',
+        layer_height                    => 'layer_height',
+        init_z_rotate                   => 'preferred_orientation',
+        spiral_vase                     => 'spiral_mode',
+        solid_infill_extruder           => 'solid_infill_filament',
+        support_material_extruder       => 'support_filament',
+        infill_extruder                 => 'sparse_infill_filament',
+        perimeter_extruder              => 'wall_filament',
+        first_layer_extruder            => 'first_layer_filament',
+        support_material_interface_extruder   => 'support_interface_filament',
+        avoid_crossing_perimeters_max_detour  => 'max_travel_detour_distance',
+        min_bead_width                        => 'min_bead_width',
+        min_feature_size                      => 'min_feature_size',
+        solid_infill_below_area               => 'minimum_sparse_infill_area',
+        only_one_perimeter_first_layer        => 'only_one_wall_first_layer',
+        only_one_perimeter_top                => 'only_one_wall_top',
+        ooze_prevention                       => 'ooze_prevention',
+        extra_perimeters_overhangs            => 'extra_perimeters_on_overhangs',
+        overhangs_reverse                     => 'overhang_reverse',
+        overhangs_reverse_threshold           => 'overhang_reverse_threshold',
+        perimeter_acceleration                => 'inner_wall_acceleration',
+        external_perimeter_acceleration       => 'outer_wall_acceleration',
+        external_perimeter_extrusion_width    => 'outer_wall_line_width',
+        post_process                          => 'post_process',
+        wipe_tower_brim_width                 => 'prime_tower_brim_width',
+        wipe_tower_width                      => 'prime_tower_width',
+        raft_contact_distance                 => 'raft_contact_distance',
+        raft_expansion                        => 'raft_expansion',
+        raft_first_layer_density              => 'raft_first_layer_density',
+        raft_first_layer_expansion            => 'raft_first_layer_expansion',
+        raft_layers                           => 'raft_layers',
+        avoid_crossing_perimeters             => 'reduce_crossing_wall',
+        only_retract_when_crossing_perimeters => 'reduce_infill_retraction',
+        resolution                            => 'resolution',
+        seam_position                         => 'seam_position',
+        skirt_distance                        => 'skirt_distance',
+        skirt_height                          => 'skirt_height',
+        skirts                                => 'skirt_loops',
+        slice_closing_radius                  => 'slice_closing_radius',
+        slicing_mode                          => 'slicing_mode',
+        small_perimeter_min_length            => 'small_perimeter_threshold',
+        infill_acceleration                   => 'sparse_infill_acceleration',
+        fill_density                          => 'sparse_infill_density',
+        infill_extrusion_width                => 'sparse_infill_line_width',
+        staggered_inner_seams                 => 'staggered_inner_seams',
+        standby_temperature_delta             => 'standby_temperature_delta',
+        hole_to_polyhole                      => 'hole_to_polyhole',
+        hole_to_polyhole_threshold            => 'hole_to_polyhole_threshold',
+        hole_to_polyhole_twisted              => 'hole_to_polyhole_twisted',
+        support_material                      => 'enable_support',
+        support_material_angle                => 'support_angle',
+        support_material_enforce_layers       => 'enforce_support_layers',
+        support_material_spacing              => 'support_base_pattern_spacing',
+        support_material_contact_distance     => 'support_top_z_distance',
+        first_layer_size_compensation_layers  =>
+          'elefant_foot_compensation_layers',
+        support_material_bottom_contact_distance => 'support_bottom_z_distance',
+        support_material_bottom_interface_layers =>
+          'support_interface_bottom_layers',
+        support_material_interface_contact_loops =>
+          'support_interface_loop_pattern',
+        support_material_interface_spacing => 'support_interface_spacing',
+        support_material_interface_layers  => 'support_interface_top_layers',
+        support_material_extrusion_width   => 'support_line_width',
+        support_material_buildplate_only   => 'support_on_build_plate_only',
+        support_material_threshold         => 'support_threshold_angle',
+        thick_bridges                      => 'thick_bridges',
+        top_solid_layers                   => 'top_shell_layers',
+        top_solid_min_thickness            => 'top_shell_thickness',
+        top_solid_infill_acceleration      => 'top_surface_acceleration',
+        top_infill_extrusion_width         => 'top_surface_line_width',
+        min_width_top_surface              => 'min_width_top_surface',
+        travel_acceleration                => 'travel_acceleration',
+        travel_speed_z                     => 'travel_speed_z',
+        travel_speed                       => 'travel_speed',
+        support_tree_angle                 => 'tree_support_branch_angle',
+        support_tree_angle_slow            => 'tree_support_angle_slow',
+        support_tree_branch_diameter       => 'tree_support_branch_diameter',
+        support_tree_branch_diameter_angle => 'tree_support_branch_diameter_angle',
+        support_tree_branch_diameter_double_wall => 
+          'tree_support_branch_diameter_double_wall',
+        support_tree_tip_diameter          => 'tree_support_tip_diameter',
+        support_tree_top_rate              => 'tree_support_top_rate',
+        wall_distribution_count            => 'wall_distribution_count',
+        perimeter_generator                => 'wall_generator',
+        perimeters                         => 'wall_loops',
+        wall_transition_angle              => 'wall_transition_angle',
+        wall_transition_filter_deviation => 'wall_transition_filter_deviation',
+        wall_transition_length           => 'wall_transition_length',
+        wipe_tower_no_sparse_layers      => 'wipe_tower_no_sparse_layers',
+        xy_size_compensation             => 'xy_contour_compensation',
+        z_offset                         => 'z_offset',
+        xy_inner_size_compensation       => 'xy_hole_compensation',
+        support_material_layer_height    => 'independent_support_layer_height',
+        fill_pattern                     => 'sparse_infill_pattern',
+        solid_fill_pattern               => 'internal_solid_infill_pattern',
+        output_filename_format           => 'filename_format',
+        support_material_pattern         => 'support_base_pattern',
+        support_material_interface_pattern => 'support_interface_pattern',
+        top_fill_pattern                   => 'top_surface_pattern',
+        support_material_xy_spacing        => 'support_object_xy_distance',
+        fuzzy_skin_point_dist              => 'fuzzy_skin_point_distance',
+        fuzzy_skin_thickness               => 'fuzzy_skin_thickness',
+        fuzzy_skin                         => 'fuzzy_skin',
+        bottom_fill_pattern                => 'bottom_surface_pattern',
+        bridge_flow_ratio                  => 'bridge_flow',
+        fill_top_flow_ratio                => 'top_solid_infill_flow_ratio',
+        first_layer_flow_ratio             => 'bottom_solid_infill_flow_ratio',
+        infill_every_layers                => 'infill_combination',
+        complete_objects                   => 'print_sequence',
+        brim_type                          => 'brim_type',
+        notes                              => 'notes',
+        support_material_style             => 'support_style',
+        ironing                            => 'ironing',
+        ironing_type                       => 'ironing_type',
+        ironing_angle                      => 'ironing_angle',
+        external_perimeters_first          => 'external_perimeters_first',
+        infill_first                       => 'infill_first',
+        remaining_times                    => 'disable_m73'
+    },
+
+    'filament' => {
+        bed_temperature => [
+            'hot_plate_temp', 'cool_plate_temp',
+            'eng_plate_temp', 'textured_plate_temp'
+        ],
+        bridge_fan_speed               => 'overhang_fan_speed',
+        chamber_temperature            => 'chamber_temperature',
+        disable_fan_first_layers       => 'close_fan_the_first_x_layers',
+        end_filament_gcode             => 'filament_end_gcode',
+        external_perimeter_fan_speed   => 'overhang_fan_threshold',
+        extrusion_multiplier           => 'filament_flow_ratio',
+        fan_always_on                  => 'reduce_fan_stop_start_freq',
+        fan_below_layer_time           => 'fan_cooling_layer_time',
+        fan_speedup_time               => 'fan_speedup_time',
+        fan_speedup_overhangs          => 'fan_speedup_overhangs',
+        fan_kickstart                  => 'fan_kickstart',
+        filament_colour                => 'default_filament_colour',
+        filament_cost                  => 'filament_cost',
+        filament_density               => 'filament_density',
+        filament_deretract_speed       => 'filament_deretraction_speed',
+        filament_diameter              => 'filament_diameter',
+        filament_max_volumetric_speed  => 'filament_max_volumetric_speed',
+        filament_notes                 => 'filament_notes',
+        filament_retract_before_travel => 'filament_retraction_minimum_travel',
+        filament_retract_before_wipe   => 'filament_retract_before_wipe',
+        filament_retract_layer_change => 'filament_retract_when_changing_layer',
+        filament_retract_length       => 'filament_retraction_length',
+        filament_retract_lift         => 'filament_z_hop',
+        filament_retract_lift_above   => 'filament_retract_lift_above',
+        filament_retract_lift_below   => 'filament_retract_lift_below',
+        filament_retract_restart_extra => 'filament_retract_restart_extra',
+        filament_retract_speed         => 'filament_retraction_speed',
+        filament_shrink                => 'filament_shrink',
+        filament_soluble               => 'filament_soluble',
+        filament_type                  => 'filament_type',
+        filament_wipe                  => 'filament_wipe',
+        first_layer_bed_temperature    => [
+            'hot_plate_temp_initial_layer',
+            'cool_plate_temp_initial_layer',
+            'eng_plate_temp_initial_layer',
+            'textured_plate_temp_initial_layer'
+        ],
+        first_layer_temperature   => 'nozzle_temperature_initial_layer',
+        full_fan_speed_layer      => 'full_fan_speed_layer',
+        inherits                  => 'inherits',
+        max_fan_speed             => 'fan_max_speed',
+        min_fan_speed             => 'fan_min_speed',
+        min_print_speed           => 'slow_down_min_speed',
+        slowdown_below_layer_time => 'slow_down_layer_time',
+        start_filament_gcode      => 'filament_start_gcode',
+        support_material_interface_fan_speed =>
+          'support_material_interface_fan_speed',
+        temperature                          => 'nozzle_temperature',
+        compatible_printers_condition        => 'compatible_printers_condition',
+        compatible_printers                  => 'compatible_printers',
+        compatible_prints_condition          => 'compatible_prints_condition',
+        compatible_prints                    => 'compatible_prints',
+        filament_vendor                      => 'filament_vendor',
+        filament_minimal_purge_on_wipe_tower =>
+          'filament_minimal_purge_on_wipe_tower'
+    },
+
+    'printer' => {
+        bed_custom_model                   => 'bed_custom_model',
+        bed_custom_texture                 => 'bed_custom_texture',
+        before_layer_gcode                 => 'before_layer_change_gcode',
+        toolchange_gcode                   => 'change_filament_gcode',
+        default_filament_profile           => 'default_filament_profile',
+        default_print_profile              => 'default_print_profile',
+        deretract_speed                    => 'deretraction_speed',
+        gcode_flavor                       => 'gcode_flavor',
+        inherits                           => 'inherits',
+        layer_gcode                        => 'layer_change_gcode',
+        feature_gcode                      => 'change_extrusion_role_gcode',
+        end_gcode                          => 'machine_end_gcode',
+        machine_max_acceleration_e         => 'machine_max_acceleration_e',
+        machine_max_acceleration_extruding =>
+          'machine_max_acceleration_extruding',
+        machine_max_acceleration_retracting =>
+          'machine_max_acceleration_retracting',
+        machine_max_acceleration_travel  => 'machine_max_acceleration_travel',
+        machine_max_acceleration_x       => 'machine_max_acceleration_x',
+        machine_max_acceleration_y       => 'machine_max_acceleration_y',
+        machine_max_acceleration_z       => 'machine_max_acceleration_z',
+        machine_max_feedrate_e           => 'machine_max_speed_e',
+        machine_max_feedrate_x           => 'machine_max_speed_x',
+        machine_max_feedrate_y           => 'machine_max_speed_y',
+        machine_max_feedrate_z           => 'machine_max_speed_z',
+        machine_max_jerk_e               => 'machine_max_jerk_e',
+        machine_max_jerk_x               => 'machine_max_jerk_x',
+        machine_max_jerk_y               => 'machine_max_jerk_y',
+        machine_max_jerk_z               => 'machine_max_jerk_z',
+        machine_min_extruding_rate       => 'machine_min_extruding_rate',
+        machine_min_travel_rate          => 'machine_min_travel_rate',
+        pause_print_gcode                => 'machine_pause_gcode',
+        start_gcode                      => 'machine_start_gcode',
+        max_layer_height                 => 'max_layer_height',
+        min_layer_height                 => 'min_layer_height',
+        nozzle_diameter                  => 'nozzle_diameter',
+        print_host                       => 'print_host',
+        printer_notes                    => 'printer_notes',
+        bed_shape                        => 'printable_area',
+        max_print_height                 => 'printable_height',
+        printer_technology               => 'printer_technology',
+        printer_variant                  => 'printer_variant',
+        retract_before_wipe              => 'retract_before_wipe',
+        retract_length_toolchange        => 'retract_length_toolchange',
+        retract_restart_extra_toolchange => 'retract_restart_extra_toolchange',
+        retract_restart_extra            => 'retract_restart_extra',
+        retract_layer_change             => 'retract_when_changing_layer',
+        retract_length                   => 'retraction_length',
+        retract_lift                     => 'z_hop',
+        retract_lift_top                 => 'retract_lift_enforce',
+        retract_before_travel            => 'retraction_minimum_travel',
+        retract_speed                    => 'retraction_speed',
+        silent_mode                      => 'silent_mode',
+        single_extruder_multi_material   => 'single_extruder_multi_material',
+        thumbnails                       => 'thumbnails',
+        thumbnails_format                => 'thumbnails_format',
+        template_custom_gcode            => 'template_custom_gcode',
+        use_firmware_retraction          => 'use_firmware_retraction',
+        use_relative_e_distances         => 'use_relative_e_distances',
+        wipe                             => 'wipe'
+    },
+    'physical_printer' => {
+        host_type                    => 1,
+        print_host                   => 1,
+        printer_technology           => 1,
+        printhost_apikey             => 1,
+        printhost_authorization_type => 1,
+        printhost_cafile             => 1,
+        printhost_password           => 1,
+        printhost_port               => 1,
+        printhost_ssl_ignore_revoke  => 1,
+        printhost_user               => 1,
+    }
+);
+
+# Printer parameters that may be comma-separated lists
+my %multivalue_params = (
+    max_layer_height                    => 'single',
+    min_layer_height                    => 'single',
+    deretract_speed                     => 'single',
+    default_filament_profile            => 'single',
+    machine_max_acceleration_e          => 'array',
+    machine_max_acceleration_extruding  => 'array',
+    machine_max_acceleration_extruding  => 'array',
+    machine_max_acceleration_retracting => 'array',
+    machine_max_acceleration_travel     => 'array',
+    machine_max_acceleration_x          => 'array',
+    machine_max_acceleration_y          => 'array',
+    machine_max_acceleration_z          => 'array',
+    machine_max_feedrate_e              => 'array',
+    machine_max_feedrate_x              => 'array',
+    machine_max_feedrate_y              => 'array',
+    machine_max_feedrate_z              => 'array',
+    machine_max_jerk_e                  => 'array',
+    machine_max_jerk_x                  => 'array',
+    machine_max_jerk_y                  => 'array',
+    machine_max_jerk_z                  => 'array',
+    machine_min_extruding_rate          => 'array',
+    machine_min_travel_rate             => 'array',
+    nozzle_diameter                     => 'single',
+    bed_shape                           => 'array',
+    retract_before_wipe                 => 'single',
+    retract_length_toolchange           => 'single',
+    retract_restart_extra_toolchange    => 'single',
+    retract_restart_extra               => 'single',
+    retract_layer_change                => 'single',
+    retract_length                      => 'single',
+    retract_lift                        => 'single',
+    retract_before_travel               => 'single',
+    retract_speed                       => 'single',
+    thumbnails                          => 'array',
+    extruder_offset                     => 'single',
+    retract_lift_above                  => 'single',
+    retract_lift_below                  => 'single',
+    wipe                                => 'single',
+);
+
+# Mapping of SuperSlicer filament types to their Orca Slicer equivalents
+my %filament_types = (
+    PET   => 'PETG',
+    FLEX  => 'TPU',
+    NYLON => 'PA'
+);
+
+# Define default max volumetric speeds since this can't be zero in Orca Slicer
+my %default_MVS = (
+    PLA   => '15',
+    PET   => '10',
+    ABS   => '12',
+    ASA   => '12',
+    FLEX  => '3.2',
+    NYLON => '12',
+    PVA   => '12',
+    PC    => '12',
+    PSU   => '8',
+    HIPS  => '8',
+    EDGE  => '8',
+    NGEN  => '8',
+    PP    => '8',
+    PEI   => '8',
+    PEEK  => '8',
+    PEKK  => '8',
+    POM   => '8',
+    PVDF  => '8',
+    SCAFF => '8'
+);
+
+my @speed_sequence = (
+    'perimeter_speed',                  'external_perimeter_speed',
+    'solid_infill_speed',               'infill_speed',
+    'small_perimeter_speed',            'top_solid_infill_speed',
+    'gap_fill_speed',                   'support_material_speed',
+    'support_material_interface_speed', 'bridge_speed',
+    'first_layer_speed',                'first_layer_infill_speed'
+);
+
+my %speed_params = (
+    perimeter_speed                  => 'inner_wall_speed',
+    external_perimeter_speed         => 'outer_wall_speed',
+    small_perimeter_speed            => 'small_perimeter_speed',
+    solid_infill_speed               => 'internal_solid_infill_speed',
+    infill_speed                     => 'sparse_infill_speed',
+    top_solid_infill_speed           => 'top_surface_speed',
+    gap_fill_speed                   => 'gap_infill_speed',
+    support_material_speed           => 'support_speed',
+    support_material_interface_speed => 'support_interface_speed',
+    bridge_speed                     => 'bridge_speed',
+    first_layer_speed                => 'initial_layer_speed',
+    first_layer_infill_speed         => 'initial_layer_infill_speed'
+);
+
+my %seam_positions = (
+    cost       => 'nearest',
+    random     => 'random',
+    allrandom  => 'random',
+    aligned    => 'aligned',
+    contiguous => 'aligned',
+    rear       => 'back',
+    nearest    => 'nearest'
+);
+
+# Mapping of infill types
+my %infill_types = (
+    '3dhoneycomb'        => '3dhoneycomb',
+    adaptivecubic        => 'adaptivecubic',
+    alignedrectilinear   => 'alignedrectilinear',
+    archimedeanchords    => 'archimedeanchords',
+    concentric           => 'concentric',
+    concentricgapfill    => 'concentric',
+    cubic                => 'cubic',
+    grid                 => 'grid',
+    gyroid               => 'gyroid',
+    hilbertcurve         => 'hilbertcurve',
+    honeycomb            => 'honeycomb',
+    lightning            => 'lightning',
+    line                 => 'line',
+    monotonic            => 'monotonic',
+    monotonicgapfill     => 'monotonic',
+    monotoniclines       => 'monotonicline',
+    octagramspiral       => 'octagramspiral',
+    rectilinear          => 'zig-zag',
+    rectilineargapfill   => 'zig-zag',
+    rectiwithperimeter   => 'zig-zag',
+    sawtooth             => 'zig-zag',
+    scatteredrectilinear => 'zig-zag',
+    smooth               => 'monotonic',
+    smoothhilbert        => 'hilbertcurve',
+    smoothtriple         => 'triangles',
+    stars                => 'tri-hexagon',
+    supportcubic         => 'supportcubic',
+    triangles            => 'triangles'
+);
+
+# Mapping of support types
+my %support_styles = (
+    grid    => [ 'normal', 'grid' ],
+    snug    => [ 'normal', 'snug' ],
+    tree    => [ 'tree',   'default' ],
+    organic => [ 'tree',   'organic' ]
+);
+
+# Recognized support pattern types
+my %support_patterns = (
+    rectilinear        => 1,
+    'rectilinear-grid' => 1,
+    honeycomb          => 1,
+    lightning          => 1,
+    default            => 1,
+    hollow             => 1
+);
+
+# Recognized support interface pattern types
+my %interface_patterns = (
+    auto                   => 1,
+    rectilinear            => 1,
+    concentric             => 1,
+    rectilinear_interlaced => 1,
+    grid                   => 1
+);
+
+# Recognized gcode flavors
+my %gcode_flavors = (
+    klipper        => 'klipper',
+    mach3          => 'reprapfirmware',
+    machinekit     => 'reprapfirmware',
+    makerware      => 'reprapfirmware',
+    marlin         => 'marlin',
+    marlin2        => 'marlin2',
+    'no-extrusion' => 'reprapfirmware',
+    repetier       => 'reprapfirmware',
+    reprap         => 'reprapfirmware',
+    reprapfirmware => 'reprapfirmware',
+    sailfish       => 'reprapfirmware',
+    smoothie       => 'reprapfirmware',
+    teacup         => 'reprapfirmware',
+    sprinter       => 'reprapfirmware',
+);
+
+# Recognized printer host types
+my %host_types = (
+    repetier     => 'repetier',
+    prusalink    => 'prusalink',
+    prusaconnect => 'prusaconnect',
+    octoprint    => 'octoprint',
+    moonraker    => 'octoprint',
+    mks          => 'mks',
+    klipper      => 'octoprint',
+    flashair     => 'flashair',
+    duet         => 'duet',
+    astrobox     => 'astrobox',
+);
+
+# Mapping of Z-hop enforcement schemes
+my %zhop_enforcement = (
+    'All surfaces' => 'All Surfaces',
+    'Not on top'   => 'Bottom Only',
+    'Only on top'  => 'Top Only',
+);
+
+# Mapping of thumbnail formats
+my %thumbnail_format = (
+    PNG  => 'PNG',
+    JPG  => 'JPG',
+    QOI  => 'QOI',
+    BIQU => 'BTT_TFT',
+);
+
+# Subroutine to detect what type of ini file it's being fed
+sub detect_ini_type {
+    my %source_ini = @_;
+
+    return $source_ini{ini_type} if exists $source_ini{ini_type};
+
+    # Iterate over the keys of %parameter_map and count parameter occurrences
+    my %type_counts;
+    foreach my $type ( keys %parameter_map ) {
+        $type_counts{$type} = 0;
+        foreach my $parameter ( keys %source_ini ) {
+            $type_counts{$type}++ if exists $parameter_map{$type}{$parameter};
+        }
+    }
+
+    # Return undef Check if all counts are less than 10
+    my $invalid_ini = 1;
+    foreach my $count ( values %type_counts ) {
+        if ( $count >= 10 ) {
+            $invalid_ini = 0;
+            last;
+        }
+    }
+    return undef if $invalid_ini;
+
+    # Return the key (type) with the highest value (count)
+    return ( sort { $type_counts{$b} <=> $type_counts{$a} } keys %type_counts )
+      [0];
+}
+
+sub convert_params {
+    my ( $parameter, $file, %source_ini ) = @_;
+
+    # Get the value of the current parameter from the INI file
+    my $new_value = $source_ini{$parameter} // undef;
+
+    return undef if (!defined $new_value);
+
+    # If the SuperSlicer value is 'nil,' skip this parameter and let
+    # Orca Slicer use its own default
+    return undef if defined $new_value && $new_value eq 'nil';
+
+    # Some printer parameters need to be converted to arrays
+    if ( exists $multivalue_params{$parameter} ) {
+        $new_value = [ multivalue_to_array($new_value) ];
+        $new_value = $new_value->[0]
+          if ( $multivalue_params{$parameter} eq 'single' );
+    }
+
+    # SuperSlicer has a "default_speed" parameter that PrusaSlicer doesn't,
+    # and a lot of percentages are based on that default
+    my $default_speed = $source_ini{'default_speed'}
+      if ( $status{slicer_flavor} eq 'SuperSlicer' );
+
+    # Check if the parameter maps to multiple keys in the JSON data
+    if ( ref( $parameter_map{ $status{ini_type} }{$parameter} ) eq 'ARRAY' ) {
+
+        # If yes, set the same value for each key in the JSON data
+        $new_hash{$_} = $new_value
+          for @{ $parameter_map{ $status{ini_type} }{$parameter} };
+        return;
+    }
+
+    # Track state of combination settings
+    if ( exists $status{to_var}{$parameter} ) {
+        $status{to_var}{$parameter} = $new_value ? 1 : 0;
+        return;
+    }
+
+    my $unbackslash_gcode = sub {
+        return "" if (!defined $new_value);
+        $new_value =~ s/^"(.*)"$/$1/;
+        $new_value = [ unbackslash($new_value) ];
+        return $new_value;
+    };
+
+    my $handle_compatible_condition = sub {
+        $new_value = ''
+          if ( ( defined $status{value}{$parameter} )
+            && ( $status{value}{$parameter} eq 'DISCARD' ) );
+        return $new_value
+          if ( ( $new_value eq '' )
+            || ( $status{value}{$parameter} eq 'KEEP' ) );
+        my $affected_profile = ( split( '_', $parameter ) )[1];
+        chop $affected_profile;
+        $status{value}{$parameter} = display_menu(
+            "The \e[1m$file\e[0m " . $status{ini_type} . " profile has the "
+              . "following \e[1m$parameter\e[0m value:\n\n\t\e[40m\e[0;93m"
+              . "$new_value\e[0m\n\nIf you keep this value, this "
+              . "$status{ini_type} profile will not be visible in "
+              . "OrcaSlicer unless you have selected a $affected_profile that "
+              . "satisfies all the conditions specified above. If you discard "
+              . "this value, this $status{ini_type} profile will be "
+              . "visible regardless of which $affected_profile you have "
+              . "selected.\n\nDo you want to KEEP this value or DISCARD it?\n\n",
+            1,
+            ( 'KEEP', 'DISCARD' )
+        );
+        ask_yes_to_all( $parameter, $file );
+    };
+
+    # Dispatch table for handling special cases
+    my %special_cases = (
+
+        # The custom gcode blocks need to be unquoted and unbackslashed
+        # before JSON encoding
+        'start_filament_gcode'     => $unbackslash_gcode,
+        'end_filament_gcode'       => $unbackslash_gcode,
+        'post_process'             => $unbackslash_gcode,
+        'before_layer_gcode'       => $unbackslash_gcode,
+        'toolchange_gcode'         => $unbackslash_gcode,
+        'layer_gcode'              => $unbackslash_gcode,
+        'feature_gcode'            => $unbackslash_gcode,
+        'end_gcode'                => $unbackslash_gcode,
+        'pause_print_gcode'        => $unbackslash_gcode,
+        'start_gcode'              => $unbackslash_gcode,
+        'template_custom_gcode'    => $unbackslash_gcode,
+        'notes'                    => $unbackslash_gcode,
+        'filament_notes'           => $unbackslash_gcode,
+        'printer_notes'            => $unbackslash_gcode,
+
+        # Translate filament type to a specific value if it exists in
+        # the mapping, otherwise keep the original value
+        'filament_type' => sub {
+            return $filament_types{$new_value} // $new_value;
+        },
+
+        # Max volumetric speed can't be zero so use a reasonable default
+        # if necessary
+        'filament_max_volumetric_speed' => sub {
+            return "" . ( $new_value > 0 )
+              ? $new_value
+              : $default_MVS{ $source_ini{'filament_type'} };
+        },
+
+        'draft_shield' => sub {
+            return
+                $new_value eq 'disabled' ? "0"
+              : $new_value eq 'enabled'  ? "1"
+              :                            $new_value;
+        },
+
+        # 'external_perimeter_fan_speed' in SS is the closest equivalent to
+        # 'overhang_fan_threshold' in Orca, so convert to percentage
+        'external_perimeter_fan_speed' => sub {
+            return ( $new_value < 0 ) ? '0%' : "$new_value%";
+        },
+
+        # Catch ironing_type and update tracking variable
+        'ironing_type' => sub { $status{ironing_type} = $new_value },
+
+        'default_filament_profile' => sub {
+            my $new_array = [ multivalue_to_array($new_value) ];
+            $new_value = $new_array->[0];
+            $unbackslash_gcode->();
+            return $new_value->[0];
+        },
+        
+        'retract_lift_top' => sub {
+            my $new_array = [ multivalue_to_array($new_value) ];
+            $new_value = $new_array->[0];
+            $unbackslash_gcode->();
+            return $zhop_enforcement{$new_value->[0]};
+        },
+
+        # Give user a choice about "compatible" condition strings
+        'compatible_printers_condition' => $handle_compatible_condition,
+        'compatible_prints_condition'   => $handle_compatible_condition,
+
+        # Some values may need to be converted from percent of nozzle width to
+        # absolute value in mm
+        'max_layer_height' => sub {
+            return percent_to_mm( $status{value}{nozzle_size},
+                $new_value );
+        },
+        'min_layer_height' => sub {
+            return percent_to_mm( $status{value}{nozzle_size},
+                $new_value );
+        },
+        'fuzzy_skin_point_dist' => sub {
+            return percent_to_mm( $status{value}{nozzle_size},
+                $new_value );
+        },
+        'fuzzy_skin_thickness' => sub {
+            return percent_to_mm( $status{value}{nozzle_size},
+                $new_value );
+        },
+        'small_perimeter_min_length' => sub {
+            return percent_to_mm( $status{value}{nozzle_size},
+                $new_value );
+        },
+
+        # Convert percents to float, capping at 2 as OrcaSlicer expects
+        'bridge_flow_ratio'      => sub { return percent_to_float($new_value) },
+        'fill_top_flow_ratio'    => sub { return percent_to_float($new_value) },
+        'first_layer_flow_ratio' => sub { return percent_to_float($new_value) },
+
+        'wall_transition_length' => sub {
+            return mm_to_percent( $status{value}{nozzle_size},
+                $new_value );
+        },
+
+        # Emit machine limits to gcode-text to bool
+        'machine_limits_usage' => sub {
+            return ( $new_value eq 'emit_to_gcode' ) ? '1' : '0';
+        },
+
+        # Disable M73 if remaining times disabled
+        'remaining_times' => sub {
+            return ( $new_value eq '0' ) ? '1' : '0';
+        },
+
+        # Option "0" means "same as top," so set that manually
+        'support_material_bottom_contact_distance' => sub {
+            return ( $new_value eq '0' )
+              ? $source_ini{'support_material_contact_distance'}
+              : $new_value;
+        },
+
+        # OrcaSlicer consolidates three support-material options to two
+        'support_material_style' => sub {
+            my ( $support_type, $support_style ) =
+              @{ $support_styles{$new_value} };
+            my $genstyle =
+              ( !!$source_ini{'support_material_auto'} )
+              ? 'auto'
+              : 'manual';
+            $new_hash{'support_type'}  = "${support_type}(${genstyle})";
+            $new_hash{'support_style'} = $support_style;
+            next;
+        },
+
+        # Translate infill types
+        'fill_pattern'        => sub { return $infill_types{$new_value} },
+        'top_fill_pattern'    => sub { return $infill_types{$new_value} },
+        'bottom_fill_pattern' => sub { return $infill_types{$new_value} },
+        'solid_fill_pattern'  => sub { return $infill_types{$new_value} },
+
+        'gcode_flavor' => sub { return $gcode_flavors{$new_value} // undef; },
+
+        'host_type' => sub { return $host_types{$new_value} },
+
+        'thumbnails_format' => sub { return $thumbnail_format{$new_value} },
+
+        # Set support pattern to default if we can't match the original pattern
+        'support_material_pattern' => sub {
+            return ( exists $support_patterns{$new_value} )
+              ? $new_value
+              : 'default';
+        },
+
+        # Set support interface pattern to auto if we can't match it
+        'support_material_interface_pattern' => sub {
+            return ( exists $interface_patterns{$new_value} )
+              ? $new_value
+              : 'auto';
+        },
+
+        # Translate seam position
+        'seam_position' => sub { return $seam_positions{$new_value} },
+
+        # Assume that if support material layer height was specified, we want
+        # independent support layer heights (true/false in OrcaSlicer)
+        'support_material_layer_height' => sub {
+            return ( $new_value > 0 ) ? '1' : '0';
+        },
+
+        # OrcaSlicer uses angle brackets instead of square here
+        'output_filename_format' => sub {
+            return $new_value =~ s/\[|\]/ { $& eq '[' ? '{' : '}' } /egr;
+        },
+
+        # If this is a percent, try to calculate based on external extrusion
+        # width. If that's also a percent, use nozzle size.
+        'support_material_xy_spacing' => sub {
+            my $calculated_value =
+              percent_to_mm( $source_ini{'external_perimeter_extrusion_width'},
+                $new_value );
+            if ( !defined $calculated_value ) {
+                $calculated_value =
+                  percent_to_mm( $status{value}{nozzle_size}, $new_value );
+            }
+            return defined $calculated_value ? "" . $calculated_value : undef;
+          },
+
+        # Interpret empty extrusion_width as zero
+        'extrusion_width' =>
+          sub { return ( $new_value eq "" ) ? '0' : $new_value },
+
+        # Convert numerical input to boolean
+        'infill_every_layers' => sub { return ( $new_value > 0 ) ? '1' : '0' },
+
+        # Super/PrusaSlicer have this as boolean where OrcaSlicer offers
+        # choices in a dropdown
+        'complete_objects' =>
+          sub { return ( !!$new_value ) ? 'by object' : 'by layer' },
+
+        'external_perimeter_speed' => sub {
+            return percent_to_mm( $source_ini{'perimeter_speed'}, $new_value );
+        },
+
+        'first_layer_speed' => sub {
+            return percent_to_mm( $source_ini{'perimeter_speed'}, $new_value );
+        },
+
+        'top_solid_infill_speed' => sub {
+            return percent_to_mm( $new_hash{'internal_solid_infill_speed'},
+                $new_value );
+        },
+
+        'support_material_interface_speed' => sub {
+            return percent_to_mm( $source_ini{'support_material_speed'},
+                $new_value );
+        },
+
+        'first_layer_infill_speed' => sub {
+            return percent_to_mm( $source_ini{'infill_speed'},
+                ( $status{slicer_flavor} eq 'PrusaSlicer' )
+                ? $source_ini{'first_layer_speed'}
+                : $new_value );
+        },
+
+        # PrusaSlicer calculates solid infill speed as a percentage of sparse
+        'solid_infill_speed' => sub {
+            return percent_to_mm(
+                ( $status{slicer_flavor} eq 'PrusaSlicer' )
+                ? $source_ini{'infill_speed'}
+                : $default_speed,
+                $new_value
+            );
+        },
+
+        'perimeter_speed' => sub {
+            return ( $status{slicer_flavor} eq 'SuperSlicer' )
+              ? percent_to_mm( $default_speed, $new_value )
+              : $new_value;
+        },
+
+        'support_material_speed' => sub {
+            return ( $status{slicer_flavor} eq 'SuperSlicer' )
+              ? percent_to_mm( $default_speed, $new_value )
+              : $new_value;
+        },
+
+        'bridge_speed' => sub {
+            return ( $status{slicer_flavor} eq 'SuperSlicer' )
+              ? percent_to_mm( $default_speed, $new_value )
+              : $new_value;
+        },
+
+        'infill_speed' => sub {
+            return ( $status{slicer_flavor} eq 'SuperSlicer' )
+              ? percent_to_mm( $new_hash{'internal_solid_infill_speed'},
+                $new_value )
+              : $new_value;
+        },
+
+        'small_perimeter_speed' => sub {
+            return ( $status{slicer_flavor} eq 'SuperSlicer' )
+              ? percent_to_mm( $new_hash{'sparse_infill_speed'}, $new_value )
+              : $new_value;
+        },
+
+        'gap_fill_speed' => sub {
+            return ( $status{slicer_flavor} eq 'SuperSlicer' )
+              ? percent_to_mm( $new_hash{'sparse_infill_speed'}, $new_value )
+              : $new_value;
+        },
+    );
+
+    if ( exists $special_cases{$parameter} ) {
+        $new_value = $special_cases{$parameter}->();
+    }
+
+    return $new_value;
+}
+
+sub calculate_print_params {
+    my %source_ini = @_;
+
+    # Translate and convert speed settings because Super/PrusaSlicer allow
+    # percent-based speeds where OrcaSlicer requires absolute values
+    foreach my $parameter (@speed_sequence) {
+
+        next if ( !exists $source_ini{$parameter} );
+
+        my $new_value = convert_params( $parameter, undef, %source_ini );
+
+        next if ( !defined $new_value );
+
+        # Limit mm/s values to one decimal place so OrcaSlicer doesn't choke
+        if ( is_decimal($new_value) ) {
+            $new_value = sprintf( "%.1f", $new_value );
+        }
+        $new_value =~ s/\.?0+$//;    # Chop trailing zeroes
+        $new_hash{ $speed_params{$parameter} } = "" . $new_value;
+    }
+
+    # Translate the Dynamic Overhangs thresholds
+    my $enable_dynamic_overhang_speeds =
+      !!$source_ini{'enable_dynamic_overhang_speeds'};
+    $new_hash{'enable_overhang_speed'} =
+      $enable_dynamic_overhang_speeds ? '1' : '0';
+    if ($enable_dynamic_overhang_speeds) {
+        my @speeds;
+        if ( $status{slicer_flavor} eq 'SuperSlicer' ) {
+            @speeds =
+              split( ',', $source_ini{'dynamic_overhang_speeds'} );
+        }
+        else {
+            @speeds = (
+                $source_ini{'overhang_speed_0'},
+                $source_ini{'overhang_speed_1'},
+                $source_ini{'overhang_speed_2'},
+                $source_ini{'overhang_speed_3'}
+            );
+        }
+        my @overhang_speed_keys = (
+            'overhang_1_4_speed', 'overhang_2_4_speed',
+            'overhang_3_4_speed', 'overhang_4_4_speed'
+        );
+        @new_hash{@overhang_speed_keys} = @speeds[ 3, 2, 1, 0 ];
+    }
+
+    # Set the wall infill order string based on the tracked sequence options
+    $new_hash{'wall_infill_order'} =
+      evaluate_print_order( $status{to_var}{external_perimeters_first},
+        $status{to_var}{infill_first} );
+
+    # Set the ironing type based on the tracked options
+    $new_hash{'ironing_type'} =
+      evaluate_ironing_type( $status{to_var}{ironing}, $status{ironing_type} );
+
+    return %new_hash;
+}
+
+# Subroutine to parse physical printer config if specified
+sub handle_physical_printer {
+    my ($input_file) = @_;
+    my %printer_hash = ();
+    my $file         = basename( $input_file->basename, ".ini" );
+
+    if ( !defined $status{value}{physical_printer} ) {
+        if ( defined $status{dirs}{slicer}
+            && -d $status{dirs}{slicer}->subdir('physical_printer') )
+        {
+            my $item_dir   = $status{dirs}{slicer}->subdir('physical_printer');
+            my @items      = $item_dir->children(qr/\.ini$/);
+            my @item_names = map { basename( $_, '.ini' ) } @items;
+            push @item_names, '<NONE>';
+            $status{value}{physical_printer} = display_menu(
+                'In SuperSlicer and some versions of PrusaSlicer, most network-'
+                  . 'configuration settings are stored in a separate "physical '
+                  . 'printer" .ini file. Choose one of the detected physical '
+                  . 'printers below if you want to include its network settings '
+                  . "in $file\n\n",
+                1, @item_names
+            );
+
+            unless ( $status{value}{physical_printer} eq '<NONE>' ) {
+                $status{value}{physical_printer} =
+                  file( $item_dir, $status{value}{physical_printer} . '.ini' );
+            }
+
+            ask_yes_to_all( 'physical_printer', $file );
+
+        }
+        else {
+            $status{value}{physical_printer} = $input_file;
+        }
+    }
+
+    return if $status{value}{physical_printer} eq '<NONE>';
+
+    my %printer_ini = ini_reader( file($status{value}{physical_printer}) )
+      or die "Error reading " . $status{value}{physical_printer} . ": $!";
+    foreach my $parameter ( keys %printer_ini ) {
+
+        # Ignore parameters that Orca Slicer doesn't support
+        next unless exists $parameter_map{'physical_printer'}{$parameter};
+
+        my $new_value = convert_params( $parameter, $file, %printer_ini );
+
+        next if $new_value eq "";
+
+        # Set the translated value in the JSON data
+        $printer_hash{$parameter} = $new_value // "";
+    }
+    return %printer_hash;
+}
+
+# Subroutine to link converted "machine" profile to system printer
+sub link_system_printer {
+    if (defined $status{value}{inherits} ) {
+        return ( 'inherits' => $status{value}{inherits} )
+    }
+    my ($input_file) = @_;
+    my $sys_dir = dir( $status{dirs}{output}, 'system' );
+    my %unique_names;
+    if (-d $sys_dir) {
+        foreach my $file ($sys_dir->children) {
+            next unless -f $file && $file->basename =~ /\.json$/;
+            my $decoded_data = decode_json($file->slurp);
+            if (exists $decoded_data->{machine_list}) {
+                for my $machine (@{$decoded_data->{machine_list}}) {
+                    my $name = $machine->{name};
+                    $unique_names{$name} = 1 if $name !~ /common/i;
+                }
+            }
+        }
+    }
+    my @sorted_names = sort keys %unique_names;
+    push @sorted_names, '<NONE>';
+    $status{value}{inherits} = display_menu(
+        'In OrcaSlicer, a "machine" profile must be associated with a '
+          . 'printer selected and configured from the available system presets. '
+          . 'Below is a list of the configured printers that '
+          . 'have been detected in your OrcaSlicer installation.' . "\n\n"
+          . 'If you do not see the printer you wish to associate with this '
+          . "profile, choose \e[1;31m<QUIT>\e[0m to exit this script, then configure "
+          . 'your desired printer in OrcaSlicer and run this script again. '
+          . "Alternatively, you may select \e[1m<NONE>\e[0m to proceed without "
+          . 'associating this "machine" profile with a configured printer, but '
+          . "network configuration and g-code upload will not be available.\n\n"
+          . 'Please choose an OrcaSlicer printer to associate with '
+          . "\e[1m$input_file\e[0m:\n",
+        1, @sorted_names
+    );
+    ask_yes_to_all('inherits', $input_file);
+    $status{value}{inherits} = '' if ($status{value}{inherits} eq '<NONE>');
+
+    return ( 'inherits' => $status{value}{inherits} );
+}
+
+# Subroutine to parse an .ini file and return a hash with all key/value pairs
+sub ini_reader {
+    my ($file) = @_;
+    my %config;
+    foreach my $line ( $file->slurp() ) {
+
+        # Detect which slicer we're importing from
+        $status{slicer_flavor} = $1
+          if ( $line =~ /^#\s*generated\s+by\s+(\S+)/i );
+
+        next if $line =~ /^\s*(?:#|$)/;    # Skip empty and comment lines
+        my ( $key, $value ) =
+          map { s/^\s+|\s+$//gr } split /\s* = \s*/, $line, 2;
+        $config{$key} = $value;
+    }
+    if ( defined $status{slicer_flavor} ) {
+        $status{dirs}{slicer} =
+          $status{dirs}{data}->subdir( $status{slicer_flavor} );
+    }
+    return %config;
+}
+
+# Subroutine to parse a .json file and return a hash with all key/value pairs
+sub merge_new_parameters {
+    my ($existing_file) = @_;
+    my $existing_json = decode_json( $existing_file->slurp );
+    foreach my $key ( keys %$existing_json ) {
+        $new_hash{$key} = $existing_json->{$key};
+    }
+}
+
+# Subroutine to reset the tracked data to prepare for the next input file
+sub reset_loop {
+    %new_hash = ();
+    $status{max_temp} = 0;
+    $status{ini_type}                          //= undef;
+    $status{profile_name}                      //= undef;
+    $status{to_var}{external_perimeters_first} //= undef;
+    $status{to_var}{infill_first}              //= undef;
+    $status{to_var}{ironing}                   //= undef;
+    $status{ironing_type}                      //= undef;
+    for my $param ( keys %{ $status{reset} } ) {
+        if ( $status{reset}{$param} ) {
+            $status{value}{$param} = undef;
+            $status{reset}{$param} = 0;
+        }
+    }
+    unless ( $status{'interactive_mode'} ) {
+        $status{ini_type} = undef;
+    }
+}
+
+sub log_file_status {
+    my ( $input_file, $output_file, $slicer_flavor, $success, $error ) = @_;
+    my %completed_file = (
+        input_file    => $input_file->basename,
+        input_dir     => $input_file->dir,
+        slicer_flavor => $slicer_flavor,
+        output_file   => ( defined $output_file ) ? $output_file->basename : "",
+        output_dir    => ( defined $output_file ) ? $output_file->dir      : "",
+        success       => $success,
+        error         => $error // ""
+    );
+
+    if ( $status{ini_type} eq 'printer' ) {
+        $completed_file{'physical_printer_file'} =
+          ( -f $status{value}{physical_printer} )
+          ? $status{value}{physical_printer}->basename
+          : "None";
+        $completed_file{'physical_printer_dir'} =
+          ( -f $status{value}{physical_printer} )
+          ? $status{value}{physical_printer}->dir
+          : "";
+    }
+    push @{ $converted_files{ ucfirst( $status{ini_type} ) } },
+      \%completed_file;
+    reset_loop();
+}
+
+sub display_menu {
+    my ( $prompt, $is_single_option, @options ) = @_;
+    my $quit         = "\e[1;31m<QUIT>\e[0m";
+    my %menu_options = (
+        prompt           => $prompt,
+        clear_screen     => 1,
+        layout           => 2,
+        codepage_mapping => 1,
+        color            => 2
+    );
+
+    if ($is_single_option) {
+        push @options, $quit;
+        my $choice = Term::Choose::choose( \@options, \%menu_options );
+        exit_with_conversion_summary() if $choice eq $quit;
+        return $choice;
+    }
+    else {
+        $menu_options{'layout'}              = 1;
+        $menu_options{'include_highlighted'} = 1;
+        my @menu_items = ( '<ALL>', @options, $quit );
+        my @choices    = Term::Choose::choose( \@menu_items, \%menu_options );
+        exit_with_conversion_summary()
+          if grep { $_ eq $quit } @choices;
+        return @options if grep { $_ eq '<ALL>' } @choices;
+        return @choices;
+    }
+}
+
+sub ask_yes_to_all {
+    my ( $param, $file ) = @_;
+    return if !$status{iterations_left};
+    my $choice = display_menu(
+        "You have chosen \e[1m$status{value}{$param}\e[0m. Would you like to "
+          . "apply this choice to ALL remaining profiles you are importing in "
+          . "this session? Or just to \e[1m$file\e[0m?\n",
+        1,
+        ( 'ALL REMAINING PROFILES', "JUST $file" )
+    );
+    $status{reset}{$param} = 1
+      if ( $choice ne 'ALL REMAINING PROFILES' );
+}
+
+###################
+#                 #
+#    MAIN LOOP    #
+#                 #
+###################
+
+# Determine what to convert if not specified
+if ( !@input_files ) {
+    $status{'interactive_mode'} = 1;
+    my @source_slicers = map { $_->basename }
+      grep { /PrusaSlicer|SuperSlicer/ } $status{dirs}{data}->children;
+
+    if ( !@source_slicers ) {
+        die(    "No PrusaSlicer or SuperSlicer directories detected in "
+              . "$status{dirs}{data}.\n\n Please verify the location of "
+              . 'the files you wish to convert and specify them with the '
+              . "--input option if necessary." );
+    }
+
+    my $slicer_choice =
+      display_menu( "Which slicer do you want to import from?\n",
+        1, @source_slicers );
+
+    $status{dirs}{slicer} = $status{dirs}{data}->subdir($slicer_choice);
+
+    my @config_types = map { ucfirst($_) }
+      grep { -d dir( $status{dirs}{slicer}->subdir($_) ) }
+      qw(filament print printer);
+    my $config_choice =
+      display_menu( "What kind of profile would you like to import?\n",
+        1, @config_types );
+
+    $status{ini_type} = lc($config_choice);
+    my $item_dir = $status{dirs}{slicer}->subdir( lc($config_choice) );
+
+    my @items      = $item_dir->children(qr/\.ini$/);
+    my @item_names = map { basename( $_, '.ini' ) } @items;
+    my @choices    = display_menu(
+        "Which profile(s) would you like to import?\n\n"
+          . "(Toggle multiple selections with <SPACE>. Press <ENTER> when finished.)\n",
+        0, @item_names
+    );
+    push @input_files, map { file( $item_dir, $_ . '.ini' ) } @choices;
+}
+
+# Expand wildcards and process each input file
+my @expanded_input_files;
+foreach my $pattern (@input_files) {
+    my @iterator =
+      ( -d $pattern ) ? dir($pattern)->children : bsd_glob($pattern);
+    foreach my $file (@iterator) {
+        if (!-f $file) {
+            print "Cannot find $file\n";
+            next;
+        }
+        if (!(file($file)->basename =~ qr/\.ini$/)){
+            print "$file is not a .ini file!\n";
+            next;
+        };
+        push @expanded_input_files,
+          is_config_bundle($file) ? process_config_bundle($file) : file($file);
+    }
+}
+
+my $total_input_files = scalar @expanded_input_files;
+
+foreach my $index ( 0 .. $#expanded_input_files ) {
+    my $iteration = $index + 1;
+    $status{iterations_left} = $total_input_files - $iteration;
+
+    # Extract filename and directory from the input file
+    my $input_file = $expanded_input_files[$index];
+    my $dir        = $input_file->dir;
+    my $file       = basename( $input_file->basename, ".ini" );
+
+    # Read the input INI file and set source slicer flavor
+    my %source_ini = ini_reader($input_file);
+
+    if ( !defined $status{slicer_flavor} ) {
+        log_file_status( $input_file, undef, "Unknown", "NO",
+            "Unsupported slicer" );
+        next;
+    }
+
+    $status{ini_type} = $status{ini_type} // detect_ini_type(%source_ini);
+    if ( !defined $status{ini_type} ) {
+        $status{ini_type} = "unsupported";
+        log_file_status( $input_file, undef, $status{slicer_flavor}, "NO",
+            "Unsupported file" );
+        next;
+    }
+
+    # Make sure output directory is correct
+    my $subdir =
+      $status{force_out}
+      ? dir( $status{dirs}{output} )
+      : dir( $status{dirs}{output},
+        @{ $system_directories{'output'}{ $status{ini_type} } } );
+
+    check_output_directory($subdir);
+
+    my $output_file = file( $subdir, "$file.json" );
+
+    # If nozzle size isn't specified or detected, use 2x layer size as a proxy
+    if ( exists $source_ini{'nozzle_diameter'} ) {
+        my @nozzle_diameters =
+          multivalue_to_array( $source_ini{'nozzle_diameter'} );
+        $status{value}{nozzle_size} = $nozzle_diameters[0];
+    }
+    if (   ( !defined $status{value}{nozzle_size} )
+        && ( $status{ini_type} eq 'print' ) )
+    {
+        $status{value}{nozzle_size} = Term::Form::ReadLine->new->readline(
+            'Nozzle size: ',
+            {
+                color            => 1,
+                codepage_mapping => 1,
+                info => 'Enter the nozzle size (in mm) of the nozzle '
+                  . "intended to be used with the \e[1m$file\e[0m profile "
+                  . "(e.g. 0.4). Press <ENTER> when done.\n",
+                default => ''
+            }
+        );
+        $status{value}{nozzle_size} =~ s/[^\d.]//g
+          if $status{value}{nozzle_size};
+        ask_yes_to_all( 'nozzle_size', $file );
+
+        if ( !defined $status{value}{nozzle_size} ) {
+            my $layer_height = $source_ini{'layer_height'};
+            if ( !$layer_height ) {
+                log_file_status( $input_file, $output_file,
+                    $status{slicer_flavor}, "NO", "Invalid layer height" );
+                next;
+            }
+            $status{value}{nozzle_size} = 2 * $source_ini{'layer_height'};
+        }
+    }
+
+    # Loop through each parameter in the INI file
+    foreach my $parameter ( keys %source_ini ) {
+
+        # Catch profile name we embedded if this is from a config bundle
+        if ( $parameter eq 'profile_name' ) {
+            $status{profile_name} = $source_ini{$parameter}
+              if exists $source_ini{$parameter};
+            next;
+        }
+
+        # Ignore parameters that Orca Slicer doesn't support
+        next unless exists $parameter_map{ $status{ini_type} }{$parameter};
+
+        my $new_value = convert_params( $parameter, $file, %source_ini );
+
+        # Move on if we didn't get a usable value. Otherwise, set the translated
+        # value in the JSON data
+        next unless defined $new_value;
+        $new_hash{ $parameter_map{ $status{ini_type} }{$parameter} } =
+          $new_value;
+
+        # Track the maximum commanded nozzle temperature
+        $status{max_temp} = $new_value
+          if $parameter =~ /^(first_layer_temperature|temperature)$/
+          && $new_value > $status{max_temp};
+    }
+
+    my $profile_name = defined $status{profile_name} ? $status{profile_name} : $file;
+
+    # Add additional general metadata to the JSON data
+    %new_hash = (
+        %new_hash,
+        $status{ini_type} . "_settings_id" => $profile_name,
+        name                               => $profile_name,
+        from                               => 'User',
+        is_custom_defined                  => '1',
+        version                            => $ORCA_SLICER_VERSION
+    );
+
+    # Add additional profile-specific metadata to the JSON data
+    if ( $status{ini_type} eq 'filament' ) {
+        %new_hash = (
+            %new_hash,
+            nozzle_temperature_range_low  => '0',
+            nozzle_temperature_range_high => "" . $status{max_temp},
+            ( exists $source_ini{'slowdown_below_layer_time'} )
+            ? ( slow_down_for_layer_cooling =>
+                  ( $source_ini{'slowdown_below_layer_time'} > 0 ) ? '1' : '0' )
+            : ()
+        );
+    }
+    elsif ( $status{ini_type} eq 'print' ) {
+        %new_hash = ( calculate_print_params(%source_ini) );
+    }
+    elsif ( $status{ini_type} eq 'printer' ) {
+        my %inherits          = link_system_printer($file);
+        my %phys_printer_data = handle_physical_printer($input_file);
+        %new_hash = ( %new_hash, %phys_printer_data, %inherits );
+    }
+
+    # Check if the output file already exists and handle overwrite option
+    if ( -e $output_file ) {
+        if ( !defined $status{value}{on_existing} ) {
+            my @menu_items = (
+                $on_existing_opts{skip},
+                $on_existing_opts{overwrite},
+                $on_existing_opts{merge}
+            );
+            my $output_basename =
+              "\e[40m\e[0;93m" . $output_file->basename . "\e[0m";
+            $status{value}{on_existing} = display_menu(
+                "Output file '$output_file' already exists!\n\n"
+                  . "If you \e[1m$on_existing_opts{skip}\e[0m, the existing "
+                  . "file will not be modified and this profile will not be "
+                  . "converted.\n\nIf you \e[1m$on_existing_opts{overwrite}"
+                  . "\e[0m it, $output_basename will be replaced with the "
+                  . "contents of this converted profile.\n\nIf you \e[1m"
+                  . "$on_existing_opts{merge}\e[0m, $output_basename will be "
+                  . "amended to add any new key/value pairs from the source .ini "
+                  . "that are not already present. Pre-existing key/value pairs "
+                  . "in $output_basename will not be altered.\n\n"
+                  . "What would you like to do?\n",
+                1, @menu_items
+            );
+            ask_yes_to_all( 'on_existing', $file );
+        }
+
+        if ( $status{value}{on_existing} eq $on_existing_opts{skip} ) {
+            log_file_status( $input_file, $output_file,
+                $status{slicer_flavor}, "NO", "Target file exists" );
+            next;
+        }
+        elsif ( $status{value}{on_existing} eq $on_existing_opts{merge} ) {
+            merge_new_parameters($output_file);
+        }
+
+    }
+
+    # Write the JSON data to the output file
+    $output_file->spew(
+        JSON::XS->new->utf8->pretty->canonical->encode( \%new_hash ) );
+
+    log_file_status(
+        $input_file,
+        $output_file,
+        $status{slicer_flavor},
+        (
+                 ( defined $status{value}{on_existing} )
+              && ( $status{value}{on_existing} eq $on_existing_opts{merge} )
+          )
+        ? "MERGED"
+        : "YES",
+        undef
+    );
+}
+
+exit_with_conversion_summary();
+
+sub exit_with_conversion_summary {
+    exit if (!keys %converted_files);
+    my ($input_dir, $output_dir);
+    my $indent = 0;
+    my $outstring = "CONVERSION SUMMARY";
+    my %tables;
+    foreach my $file_type ( keys %converted_files ) {
+
+        my $max_table_width = 100;
+        my @column_order    = (
+            'slicer_col',       'item_name_col',
+            'phys_printer_col', 'converted_col',
+            'error_col'
+        );
+        our %columns = (
+            slicer_col => {
+                name    => "Source File\nGenerated By",
+                width   => 12,
+                content => []
+            },
+            item_name_col => {
+                name    => "$file_type Profile Name",
+                width   => 40,
+                content => []
+            },
+            phys_printer_col => {
+                name    => "Imported Physical\nPrinter Data",
+                width   => 0,
+                content => []
+            },
+            converted_col => {
+                name    => "Converted?",
+                width   => 10,
+                content => []
+            },
+            error_col => {
+                name    => "Error",
+                width   => 0,
+                content => []
+            }
+        );
+
+        sub get_table_width {
+            my $total_columns = scalar grep { $_->{width} > 0 } values %columns;
+            my $column_margins          = $total_columns * 2;
+            my $table_borders           = 2;
+            my $borders_between_columns = $total_columns - 1;
+            my $additional_width =
+              $column_margins + $table_borders + $borders_between_columns;
+            my $total_table_width = 0;
+            foreach my $col_info ( values %columns ) {
+                $total_table_width += $col_info->{width};
+            }
+            $total_table_width += $additional_width;
+            return $total_table_width;
+        }
+
+        $input_dir = $converted_files{$file_type}[0]{input_dir};
+        foreach my $index ( 0 .. $#{ $converted_files{$file_type} } ) {
+            $output_dir = $converted_files{$file_type}[$index]{output_dir};
+            last if $output_dir ne "";
+        }
+
+        my $item_name_length       = 0;
+        my $phys_print_name_length = 0;
+        foreach my $converted_file ( @{ $converted_files{$file_type} } ) {
+            my $item_name = basename( $converted_file->{input_file}, ".ini" );
+            $item_name_length = length($item_name)
+              if length($item_name) > $item_name_length;
+            $columns{error_col}{width} = length( $converted_file->{error} )
+              if length( $converted_file->{error} ) >
+              $columns{error_col}{width};
+            push @{ $columns{slicer_col}{content} },
+              $converted_file->{slicer_flavor};
+            push @{ $columns{item_name_col}{content} }, $item_name;
+            push @{ $columns{converted_col}{content} },
+              $converted_file->{success};
+            push @{ $columns{error_col}{content} }, $converted_file->{error};
+            if ( $file_type eq 'Printer' ) {
+                my $phys_print_name = $converted_file->{physical_printer_file};
+                $phys_print_name_length = length($phys_print_name)
+                  if length($phys_print_name) > $phys_print_name_length;
+                push @{ $columns{phys_printer_col}{content} }, $phys_print_name;
+            }
+        }
+
+        # Optimize heading and width of "Profile Name" column
+        $columns{item_name_col}{width} =
+          ( $columns{item_name_col}{width} > $item_name_length )
+          ? $item_name_length
+          : $columns{item_name_col}{width};
+        if ( $item_name_length < length( $columns{item_name_col}{name} ) ) {
+            $columns{item_name_col}{name} = "$file_type Profile\nName";
+            $columns{item_name_col}{width} =
+              ( length( $file_type . " Profile" ) < $item_name_length )
+              ? $item_name_length
+              : length( $file_type . " Profile" );
+        }
+
+        # Add "Physical Printer" column for printer profile conversions
+        if ( $file_type eq 'Printer' ) {
+            $phys_print_name_length =
+              ( $phys_print_name_length < 17 ) ? 17 : $phys_print_name_length;
+            if ( $phys_print_name_length >= 30 ) {
+                $columns{phys_printer_col}{name} =
+                  "Imported Physical Printer Data";
+            }
+        }
+
+        my @column_headings = ();
+        my @table_rows      = ();
+        my $total_rows      = 0;
+
+        # Build table columns
+        foreach my $col (@column_order) {
+            if ( $columns{$col}{width} > 0 ) {
+                push @column_headings,
+                  [ $columns{$col}{width}, $columns{$col}{name} ];
+                my $content_rows = scalar @{ $columns{$col}{content} };
+                $total_rows = $content_rows if $content_rows > $total_rows;
+            }
+        }
+
+        # Build table rows
+        for my $i ( 0 .. $total_rows - 1 ) {
+            my @row = ();
+            foreach my $col (@column_order) {
+                if ( $columns{$col}{width} > 0 ) {
+                    my $content_item = $columns{$col}{content}[$i]
+                      // "";    # Use empty string if content array is shorter
+                    push @row, $content_item;
+                }
+            }
+            push @table_rows, \@row;
+        }
+
+        my $table = Text::SimpleTable->new(@column_headings);
+
+        foreach my $row (@table_rows) {
+            $table->row( @{$row} );
+        }
+
+        my $new_indent = int( ( get_table_width() - length($outstring) ) / 2 );
+        $indent = $new_indent if $new_indent > $indent;
+
+        $tables{$file_type} = $table;
+    }
+    print ' ' x $indent . "\e[1;32m$outstring\e[0m\n";
+    for my $type ( keys %tables ) {
+        print "\n\e[1m$type Files Converted\e[0m\n";
+        print $tables{$type}->draw();
+    }
+    print "\nSource Directory:      $input_dir\n";
+    print "Destination Directory: $output_dir\n";
+    exit;
+}
+
+                    GNU GENERAL PUBLIC LICENSE
+                       Version 3, 29 June 2007
+
+ Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>
+ Everyone is permitted to copy and distribute verbatim copies
+ of this license document, but changing it is not allowed.
+
+                            Preamble
+
+  The GNU General Public License is a free, copyleft license for
+software and other kinds of works.
+
+  The licenses for most software and other practical works are designed
+to take away your freedom to share and change the works.  By contrast,
+the GNU General Public License is intended to guarantee your freedom to
+share and change all versions of a program--to make sure it remains free
+software for all its users.  We, the Free Software Foundation, use the
+GNU General Public License for most of our software; it applies also to
+any other work released this way by its authors.  You can apply it to
+your programs, too.
+
+  When we speak of free software, we are referring to freedom, not
+price.  Our General Public Licenses are designed to make sure that you
+have the freedom to distribute copies of free software (and charge for
+them if you wish), that you receive source code or can get it if you
+want it, that you can change the software or use pieces of it in new
+free programs, and that you know you can do these things.
+
+  To protect your rights, we need to prevent others from denying you
+these rights or asking you to surrender the rights.  Therefore, you have
+certain responsibilities if you distribute copies of the software, or if
+you modify it: responsibilities to respect the freedom of others.
+
+  For example, if you distribute copies of such a program, whether
+gratis or for a fee, you must pass on to the recipients the same
+freedoms that you received.  You must make sure that they, too, receive
+or can get the source code.  And you must show them these terms so they
+know their rights.
+
+  Developers that use the GNU GPL protect your rights with two steps:
+(1) assert copyright on the software, and (2) offer you this License
+giving you legal permission to copy, distribute and/or modify it.
+
+  For the developers' and authors' protection, the GPL clearly explains
+that there is no warranty for this free software.  For both users' and
+authors' sake, the GPL requires that modified versions be marked as
+changed, so that their problems will not be attributed erroneously to
+authors of previous versions.
+
+  Some devices are designed to deny users access to install or run
+modified versions of the software inside them, although the manufacturer
+can do so.  This is fundamentally incompatible with the aim of
+protecting users' freedom to change the software.  The systematic
+pattern of such abuse occurs in the area of products for individuals to
+use, which is precisely where it is most unacceptable.  Therefore, we
+have designed this version of the GPL to prohibit the practice for those
+products.  If such problems arise substantially in other domains, we
+stand ready to extend this provision to those domains in future versions
+of the GPL, as needed to protect the freedom of users.
+
+  Finally, every program is threatened constantly by software patents.
+States should not allow patents to restrict development and use of
+software on general-purpose computers, but in those that do, we wish to
+avoid the special danger that patents applied to a free program could
+make it effectively proprietary.  To prevent this, the GPL assures that
+patents cannot be used to render the program non-free.
+
+  The precise terms and conditions for copying, distribution and
+modification follow.
+
+                       TERMS AND CONDITIONS
+
+  0. Definitions.
+
+  "This License" refers to version 3 of the GNU General Public License.
+
+  "Copyright" also means copyright-like laws that apply to other kinds of
+works, such as semiconductor masks.
+
+  "The Program" refers to any copyrightable work licensed under this
+License.  Each licensee is addressed as "you".  "Licensees" and
+"recipients" may be individuals or organizations.
+
+  To "modify" a work means to copy from or adapt all or part of the work
+in a fashion requiring copyright permission, other than the making of an
+exact copy.  The resulting work is called a "modified version" of the
+earlier work or a work "based on" the earlier work.
+
+  A "covered work" means either the unmodified Program or a work based
+on the Program.
+
+  To "propagate" a work means to do anything with it that, without
+permission, would make you directly or secondarily liable for
+infringement under applicable copyright law, except executing it on a
+computer or modifying a private copy.  Propagation includes copying,
+distribution (with or without modification), making available to the
+public, and in some countries other activities as well.
+
+  To "convey" a work means any kind of propagation that enables other
+parties to make or receive copies.  Mere interaction with a user through
+a computer network, with no transfer of a copy, is not conveying.
+
+  An interactive user interface displays "Appropriate Legal Notices"
+to the extent that it includes a convenient and prominently visible
+feature that (1) displays an appropriate copyright notice, and (2)
+tells the user that there is no warranty for the work (except to the
+extent that warranties are provided), that licensees may convey the
+work under this License, and how to view a copy of this License.  If
+the interface presents a list of user commands or options, such as a
+menu, a prominent item in the list meets this criterion.
+
+  1. Source Code.
+
+  The "source code" for a work means the preferred form of the work
+for making modifications to it.  "Object code" means any non-source
+form of a work.
+
+  A "Standard Interface" means an interface that either is an official
+standard defined by a recognized standards body, or, in the case of
+interfaces specified for a particular programming language, one that
+is widely used among developers working in that language.
+
+  The "System Libraries" of an executable work include anything, other
+than the work as a whole, that (a) is included in the normal form of
+packaging a Major Component, but which is not part of that Major
+Component, and (b) serves only to enable use of the work with that
+Major Component, or to implement a Standard Interface for which an
+implementation is available to the public in source code form.  A
+"Major Component", in this context, means a major essential component
+(kernel, window system, and so on) of the specific operating system
+(if any) on which the executable work runs, or a compiler used to
+produce the work, or an object code interpreter used to run it.
+
+  The "Corresponding Source" for a work in object code form means all
+the source code needed to generate, install, and (for an executable
+work) run the object code and to modify the work, including scripts to
+control those activities.  However, it does not include the work's
+System Libraries, or general-purpose tools or generally available free
+programs which are used unmodified in performing those activities but
+which are not part of the work.  For example, Corresponding Source
+includes interface definition files associated with source files for
+the work, and the source code for shared libraries and dynamically
+linked subprograms that the work is specifically designed to require,
+such as by intimate data communication or control flow between those
+subprograms and other parts of the work.
+
+  The Corresponding Source need not include anything that users
+can regenerate automatically from other parts of the Corresponding
+Source.
+
+  The Corresponding Source for a work in source code form is that
+same work.
+
+  2. Basic Permissions.
+
+  All rights granted under this License are granted for the term of
+copyright on the Program, and are irrevocable provided the stated
+conditions are met.  This License explicitly affirms your unlimited
+permission to run the unmodified Program.  The output from running a
+covered work is covered by this License only if the output, given its
+content, constitutes a covered work.  This License acknowledges your
+rights of fair use or other equivalent, as provided by copyright law.
+
+  You may make, run and propagate covered works that you do not
+convey, without conditions so long as your license otherwise remains
+in force.  You may convey covered works to others for the sole purpose
+of having them make modifications exclusively for you, or provide you
+with facilities for running those works, provided that you comply with
+the terms of this License in conveying all material for which you do
+not control copyright.  Those thus making or running the covered works
+for you must do so exclusively on your behalf, under your direction
+and control, on terms that prohibit them from making any copies of
+your copyrighted material outside their relationship with you.
+
+  Conveying under any other circumstances is permitted solely under
+the conditions stated below.  Sublicensing is not allowed; section 10
+makes it unnecessary.
+
+  3. Protecting Users' Legal Rights From Anti-Circumvention Law.
+
+  No covered work shall be deemed part of an effective technological
+measure under any applicable law fulfilling obligations under article
+11 of the WIPO copyright treaty adopted on 20 December 1996, or
+similar laws prohibiting or restricting circumvention of such
+measures.
+
+  When you convey a covered work, you waive any legal power to forbid
+circumvention of technological measures to the extent such circumvention
+is effected by exercising rights under this License with respect to
+the covered work, and you disclaim any intention to limit operation or
+modification of the work as a means of enforcing, against the work's
+users, your or third parties' legal rights to forbid circumvention of
+technological measures.
+
+  4. Conveying Verbatim Copies.
+
+  You may convey verbatim copies of the Program's source code as you
+receive it, in any medium, provided that you conspicuously and
+appropriately publish on each copy an appropriate copyright notice;
+keep intact all notices stating that this License and any
+non-permissive terms added in accord with section 7 apply to the code;
+keep intact all notices of the absence of any warranty; and give all
+recipients a copy of this License along with the Program.
+
+  You may charge any price or no price for each copy that you convey,
+and you may offer support or warranty protection for a fee.
+
+  5. Conveying Modified Source Versions.
+
+  You may convey a work based on the Program, or the modifications to
+produce it from the Program, in the form of source code under the
+terms of section 4, provided that you also meet all of these conditions:
+
+    a) The work must carry prominent notices stating that you modified
+    it, and giving a relevant date.
+
+    b) The work must carry prominent notices stating that it is
+    released under this License and any conditions added under section
+    7.  This requirement modifies the requirement in section 4 to
+    "keep intact all notices".
+
+    c) You must license the entire work, as a whole, under this
+    License to anyone who comes into possession of a copy.  This
+    License will therefore apply, along with any applicable section 7
+    additional terms, to the whole of the work, and all its parts,
+    regardless of how they are packaged.  This License gives no
+    permission to license the work in any other way, but it does not
+    invalidate such permission if you have separately received it.
+
+    d) If the work has interactive user interfaces, each must display
+    Appropriate Legal Notices; however, if the Program has interactive
+    interfaces that do not display Appropriate Legal Notices, your
+    work need not make them do so.
+
+  A compilation of a covered work with other separate and independent
+works, which are not by their nature extensions of the covered work,
+and which are not combined with it such as to form a larger program,
+in or on a volume of a storage or distribution medium, is called an
+"aggregate" if the compilation and its resulting copyright are not
+used to limit the access or legal rights of the compilation's users
+beyond what the individual works permit.  Inclusion of a covered work
+in an aggregate does not cause this License to apply to the other
+parts of the aggregate.
+
+  6. Conveying Non-Source Forms.
+
+  You may convey a covered work in object code form under the terms
+of sections 4 and 5, provided that you also convey the
+machine-readable Corresponding Source under the terms of this License,
+in one of these ways:
+
+    a) Convey the object code in, or embodied in, a physical product
+    (including a physical distribution medium), accompanied by the
+    Corresponding Source fixed on a durable physical medium
+    customarily used for software interchange.
+
+    b) Convey the object code in, or embodied in, a physical product
+    (including a physical distribution medium), accompanied by a
+    written offer, valid for at least three years and valid for as
+    long as you offer spare parts or customer support for that product
+    model, to give anyone who possesses the object code either (1) a
+    copy of the Corresponding Source for all the software in the
+    product that is covered by this License, on a durable physical
+    medium customarily used for software interchange, for a price no
+    more than your reasonable cost of physically performing this
+    conveying of source, or (2) access to copy the
+    Corresponding Source from a network server at no charge.
+
+    c) Convey individual copies of the object code with a copy of the
+    written offer to provide the Corresponding Source.  This
+    alternative is allowed only occasionally and noncommercially, and
+    only if you received the object code with such an offer, in accord
+    with subsection 6b.
+
+    d) Convey the object code by offering access from a designated
+    place (gratis or for a charge), and offer equivalent access to the
+    Corresponding Source in the same way through the same place at no
+    further charge.  You need not require recipients to copy the
+    Corresponding Source along with the object code.  If the place to
+    copy the object code is a network server, the Corresponding Source
+    may be on a different server (operated by you or a third party)
+    that supports equivalent copying facilities, provided you maintain
+    clear directions next to the object code saying where to find the
+    Corresponding Source.  Regardless of what server hosts the
+    Corresponding Source, you remain obligated to ensure that it is
+    available for as long as needed to satisfy these requirements.
+
+    e) Convey the object code using peer-to-peer transmission, provided
+    you inform other peers where the object code and Corresponding
+    Source of the work are being offered to the general public at no
+    charge under subsection 6d.
+
+  A separable portion of the object code, whose source code is excluded
+from the Corresponding Source as a System Library, need not be
+included in conveying the object code work.
+
+  A "User Product" is either (1) a "consumer product", which means any
+tangible personal property which is normally used for personal, family,
+or household purposes, or (2) anything designed or sold for incorporation
+into a dwelling.  In determining whether a product is a consumer product,
+doubtful cases shall be resolved in favor of coverage.  For a particular
+product received by a particular user, "normally used" refers to a
+typical or common use of that class of product, regardless of the status
+of the particular user or of the way in which the particular user
+actually uses, or expects or is expected to use, the product.  A product
+is a consumer product regardless of whether the product has substantial
+commercial, industrial or non-consumer uses, unless such uses represent
+the only significant mode of use of the product.
+
+  "Installation Information" for a User Product means any methods,
+procedures, authorization keys, or other information required to install
+and execute modified versions of a covered work in that User Product from
+a modified version of its Corresponding Source.  The information must
+suffice to ensure that the continued functioning of the modified object
+code is in no case prevented or interfered with solely because
+modification has been made.
+
+  If you convey an object code work under this section in, or with, or
+specifically for use in, a User Product, and the conveying occurs as
+part of a transaction in which the right of possession and use of the
+User Product is transferred to the recipient in perpetuity or for a
+fixed term (regardless of how the transaction is characterized), the
+Corresponding Source conveyed under this section must be accompanied
+by the Installation Information.  But this requirement does not apply
+if neither you nor any third party retains the ability to install
+modified object code on the User Product (for example, the work has
+been installed in ROM).
+
+  The requirement to provide Installation Information does not include a
+requirement to continue to provide support service, warranty, or updates
+for a work that has been modified or installed by the recipient, or for
+the User Product in which it has been modified or installed.  Access to a
+network may be denied when the modification itself materially and
+adversely affects the operation of the network or violates the rules and
+protocols for communication across the network.
+
+  Corresponding Source conveyed, and Installation Information provided,
+in accord with this section must be in a format that is publicly
+documented (and with an implementation available to the public in
+source code form), and must require no special password or key for
+unpacking, reading or copying.
+
+  7. Additional Terms.
+
+  "Additional permissions" are terms that supplement the terms of this
+License by making exceptions from one or more of its conditions.
+Additional permissions that are applicable to the entire Program shall
+be treated as though they were included in this License, to the extent
+that they are valid under applicable law.  If additional permissions
+apply only to part of the Program, that part may be used separately
+under those permissions, but the entire Program remains governed by
+this License without regard to the additional permissions.
+
+  When you convey a copy of a covered work, you may at your option
+remove any additional permissions from that copy, or from any part of
+it.  (Additional permissions may be written to require their own
+removal in certain cases when you modify the work.)  You may place
+additional permissions on material, added by you to a covered work,
+for which you have or can give appropriate copyright permission.
+
+  Notwithstanding any other provision of this License, for material you
+add to a covered work, you may (if authorized by the copyright holders of
+that material) supplement the terms of this License with terms:
+
+    a) Disclaiming warranty or limiting liability differently from the
+    terms of sections 15 and 16 of this License; or
+
+    b) Requiring preservation of specified reasonable legal notices or
+    author attributions in that material or in the Appropriate Legal
+    Notices displayed by works containing it; or
+
+    c) Prohibiting misrepresentation of the origin of that material, or
+    requiring that modified versions of such material be marked in
+    reasonable ways as different from the original version; or
+
+    d) Limiting the use for publicity purposes of names of licensors or
+    authors of the material; or
+
+    e) Declining to grant rights under trademark law for use of some
+    trade names, trademarks, or service marks; or
+
+    f) Requiring indemnification of licensors and authors of that
+    material by anyone who conveys the material (or modified versions of
+    it) with contractual assumptions of liability to the recipient, for
+    any liability that these contractual assumptions directly impose on
+    those licensors and authors.
+
+  All other non-permissive additional terms are considered "further
+restrictions" within the meaning of section 10.  If the Program as you
+received it, or any part of it, contains a notice stating that it is
+governed by this License along with a term that is a further
+restriction, you may remove that term.  If a license document contains
+a further restriction but permits relicensing or conveying under this
+License, you may add to a covered work material governed by the terms
+of that license document, provided that the further restriction does
+not survive such relicensing or conveying.
+
+  If you add terms to a covered work in accord with this section, you
+must place, in the relevant source files, a statement of the
+additional terms that apply to those files, or a notice indicating
+where to find the applicable terms.
+
+  Additional terms, permissive or non-permissive, may be stated in the
+form of a separately written license, or stated as exceptions;
+the above requirements apply either way.
+
+  8. Termination.
+
+  You may not propagate or modify a covered work except as expressly
+provided under this License.  Any attempt otherwise to propagate or
+modify it is void, and will automatically terminate your rights under
+this License (including any patent licenses granted under the third
+paragraph of section 11).
+
+  However, if you cease all violation of this License, then your
+license from a particular copyright holder is reinstated (a)
+provisionally, unless and until the copyright holder explicitly and
+finally terminates your license, and (b) permanently, if the copyright
+holder fails to notify you of the violation by some reasonable means
+prior to 60 days after the cessation.
+
+  Moreover, your license from a particular copyright holder is
+reinstated permanently if the copyright holder notifies you of the
+violation by some reasonable means, this is the first time you have
+received notice of violation of this License (for any work) from that
+copyright holder, and you cure the violation prior to 30 days after
+your receipt of the notice.
+
+  Termination of your rights under this section does not terminate the
+licenses of parties who have received copies or rights from you under
+this License.  If your rights have been terminated and not permanently
+reinstated, you do not qualify to receive new licenses for the same
+material under section 10.
+
+  9. Acceptance Not Required for Having Copies.
+
+  You are not required to accept this License in order to receive or
+run a copy of the Program.  Ancillary propagation of a covered work
+occurring solely as a consequence of using peer-to-peer transmission
+to receive a copy likewise does not require acceptance.  However,
+nothing other than this License grants you permission to propagate or
+modify any covered work.  These actions infringe copyright if you do
+not accept this License.  Therefore, by modifying or propagating a
+covered work, you indicate your acceptance of this License to do so.
+
+  10. Automatic Licensing of Downstream Recipients.
+
+  Each time you convey a covered work, the recipient automatically
+receives a license from the original licensors, to run, modify and
+propagate that work, subject to this License.  You are not responsible
+for enforcing compliance by third parties with this License.
+
+  An "entity transaction" is a transaction transferring control of an
+organization, or substantially all assets of one, or subdividing an
+organization, or merging organizations.  If propagation of a covered
+work results from an entity transaction, each party to that
+transaction who receives a copy of the work also receives whatever
+licenses to the work the party's predecessor in interest had or could
+give under the previous paragraph, plus a right to possession of the
+Corresponding Source of the work from the predecessor in interest, if
+the predecessor has it or can get it with reasonable efforts.
+
+  You may not impose any further restrictions on the exercise of the
+rights granted or affirmed under this License.  For example, you may
+not impose a license fee, royalty, or other charge for exercise of
+rights granted under this License, and you may not initiate litigation
+(including a cross-claim or counterclaim in a lawsuit) alleging that
+any patent claim is infringed by making, using, selling, offering for
+sale, or importing the Program or any portion of it.
+
+  11. Patents.
+
+  A "contributor" is a copyright holder who authorizes use under this
+License of the Program or a work on which the Program is based.  The
+work thus licensed is called the contributor's "contributor version".
+
+  A contributor's "essential patent claims" are all patent claims
+owned or controlled by the contributor, whether already acquired or
+hereafter acquired, that would be infringed by some manner, permitted
+by this License, of making, using, or selling its contributor version,
+but do not include claims that would be infringed only as a
+consequence of further modification of the contributor version.  For
+purposes of this definition, "control" includes the right to grant
+patent sublicenses in a manner consistent with the requirements of
+this License.
+
+  Each contributor grants you a non-exclusive, worldwide, royalty-free
+patent license under the contributor's essential patent claims, to
+make, use, sell, offer for sale, import and otherwise run, modify and
+propagate the contents of its contributor version.
+
+  In the following three paragraphs, a "patent license" is any express
+agreement or commitment, however denominated, not to enforce a patent
+(such as an express permission to practice a patent or covenant not to
+sue for patent infringement).  To "grant" such a patent license to a
+party means to make such an agreement or commitment not to enforce a
+patent against the party.
+
+  If you convey a covered work, knowingly relying on a patent license,
+and the Corresponding Source of the work is not available for anyone
+to copy, free of charge and under the terms of this License, through a
+publicly available network server or other readily accessible means,
+then you must either (1) cause the Corresponding Source to be so
+available, or (2) arrange to deprive yourself of the benefit of the
+patent license for this particular work, or (3) arrange, in a manner
+consistent with the requirements of this License, to extend the patent
+license to downstream recipients.  "Knowingly relying" means you have
+actual knowledge that, but for the patent license, your conveying the
+covered work in a country, or your recipient's use of the covered work
+in a country, would infringe one or more identifiable patents in that
+country that you have reason to believe are valid.
+
+  If, pursuant to or in connection with a single transaction or
+arrangement, you convey, or propagate by procuring conveyance of, a
+covered work, and grant a patent license to some of the parties
+receiving the covered work authorizing them to use, propagate, modify
+or convey a specific copy of the covered work, then the patent license
+you grant is automatically extended to all recipients of the covered
+work and works based on it.
+
+  A patent license is "discriminatory" if it does not include within
+the scope of its coverage, prohibits the exercise of, or is
+conditioned on the non-exercise of one or more of the rights that are
+specifically granted under this License.  You may not convey a covered
+work if you are a party to an arrangement with a third party that is
+in the business of distributing software, under which you make payment
+to the third party based on the extent of your activity of conveying
+the work, and under which the third party grants, to any of the
+parties who would receive the covered work from you, a discriminatory
+patent license (a) in connection with copies of the covered work
+conveyed by you (or copies made from those copies), or (b) primarily
+for and in connection with specific products or compilations that
+contain the covered work, unless you entered into that arrangement,
+or that patent license was granted, prior to 28 March 2007.
+
+  Nothing in this License shall be construed as excluding or limiting
+any implied license or other defenses to infringement that may
+otherwise be available to you under applicable patent law.
+
+  12. No Surrender of Others' Freedom.
+
+  If conditions are imposed on you (whether by court order, agreement or
+otherwise) that contradict the conditions of this License, they do not
+excuse you from the conditions of this License.  If you cannot convey a
+covered work so as to satisfy simultaneously your obligations under this
+License and any other pertinent obligations, then as a consequence you may
+not convey it at all.  For example, if you agree to terms that obligate you
+to collect a royalty for further conveying from those to whom you convey
+the Program, the only way you could satisfy both those terms and this
+License would be to refrain entirely from conveying the Program.
+
+  13. Use with the GNU Affero General Public License.
+
+  Notwithstanding any other provision of this License, you have
+permission to link or combine any covered work with a work licensed
+under version 3 of the GNU Affero General Public License into a single
+combined work, and to convey the resulting work.  The terms of this
+License will continue to apply to the part which is the covered work,
+but the special requirements of the GNU Affero General Public License,
+section 13, concerning interaction through a network will apply to the
+combination as such.
+
+  14. Revised Versions of this License.
+
+  The Free Software Foundation may publish revised and/or new versions of
+the GNU General Public License from time to time.  Such new versions will
+be similar in spirit to the present version, but may differ in detail to
+address new problems or concerns.
+
+  Each version is given a distinguishing version number.  If the
+Program specifies that a certain numbered version of the GNU General
+Public License "or any later version" applies to it, you have the
+option of following the terms and conditions either of that numbered
+version or of any later version published by the Free Software
+Foundation.  If the Program does not specify a version number of the
+GNU General Public License, you may choose any version ever published
+by the Free Software Foundation.
+
+  If the Program specifies that a proxy can decide which future
+versions of the GNU General Public License can be used, that proxy's
+public statement of acceptance of a version permanently authorizes you
+to choose that version for the Program.
+
+  Later license versions may give you additional or different
+permissions.  However, no additional obligations are imposed on any
+author or copyright holder as a result of your choosing to follow a
+later version.
+
+  15. Disclaimer of Warranty.
+
+  THERE IS NO WARRANTY FOR THE PROGRAM, TO THE EXTENT PERMITTED BY
+APPLICABLE LAW.  EXCEPT WHEN OTHERWISE STATED IN WRITING THE COPYRIGHT
+HOLDERS AND/OR OTHER PARTIES PROVIDE THE PROGRAM "AS IS" WITHOUT WARRANTY
+OF ANY KIND, EITHER EXPRESSED OR IMPLIED, INCLUDING, BUT NOT LIMITED TO,
+THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+PURPOSE.  THE ENTIRE RISK AS TO THE QUALITY AND PERFORMANCE OF THE PROGRAM
+IS WITH YOU.  SHOULD THE PROGRAM PROVE DEFECTIVE, YOU ASSUME THE COST OF
+ALL NECESSARY SERVICING, REPAIR OR CORRECTION.
+
+  16. Limitation of Liability.
+
+  IN NO EVENT UNLESS REQUIRED BY APPLICABLE LAW OR AGREED TO IN WRITING
+WILL ANY COPYRIGHT HOLDER, OR ANY OTHER PARTY WHO MODIFIES AND/OR CONVEYS
+THE PROGRAM AS PERMITTED ABOVE, BE LIABLE TO YOU FOR DAMAGES, INCLUDING ANY
+GENERAL, SPECIAL, INCIDENTAL OR CONSEQUENTIAL DAMAGES ARISING OUT OF THE
+USE OR INABILITY TO USE THE PROGRAM (INCLUDING BUT NOT LIMITED TO LOSS OF
+DATA OR DATA BEING RENDERED INACCURATE OR LOSSES SUSTAINED BY YOU OR THIRD
+PARTIES OR A FAILURE OF THE PROGRAM TO OPERATE WITH ANY OTHER PROGRAMS),
+EVEN IF SUCH HOLDER OR OTHER PARTY HAS BEEN ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGES.
+
+  17. Interpretation of Sections 15 and 16.
+
+  If the disclaimer of warranty and limitation of liability provided
+above cannot be given local legal effect according to their terms,
+reviewing courts shall apply local law that most closely approximates
+an absolute waiver of all civil liability in connection with the
+Program, unless a warranty or assumption of liability accompanies a
+copy of the Program in return for a fee.
+
+                     END OF TERMS AND CONDITIONS
+
+            How to Apply These Terms to Your New Programs
+
+  If you develop a new program, and you want it to be of the greatest
+possible use to the public, the best way to achieve this is to make it
+free software which everyone can redistribute and change under these terms.
+
+  To do so, attach the following notices to the program.  It is safest
+to attach them to the start of each source file to most effectively
+state the exclusion of warranty; and each file should have at least
+the "copyright" line and a pointer to where the full notice is found.
+
+    <one line to give the program's name and a brief idea of what it does.>
+    Copyright (C) <year>  <name of author>
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+Also add information on how to contact you by electronic and paper mail.
+
+  If the program does terminal interaction, make it output a short
+notice like this when it starts in an interactive mode:
+
+    <program>  Copyright (C) <year>  <name of author>
+    This program comes with ABSOLUTELY NO WARRANTY; for details type `show w'.
+    This is free software, and you are welcome to redistribute it
+    under certain conditions; type `show c' for details.
+
+The hypothetical commands `show w' and `show c' should show the appropriate
+parts of the General Public License.  Of course, your program's commands
+might be different; for a GUI interface, you would use an "about box".
+
+  You should also get your employer (if you work as a programmer) or school,
+if any, to sign a "copyright disclaimer" for the program, if necessary.
+For more information on this, and how to apply and follow the GNU GPL, see
+<https://www.gnu.org/licenses/>.
+
+  The GNU General Public License does not permit incorporating your program
+into proprietary programs.  If your program is a subroutine library, you
+may consider it more useful to permit linking proprietary applications with
+the library.  If this is what you want to do, use the GNU Lesser General
+Public License instead of this License.  But first, please read
+<https://www.gnu.org/licenses/why-not-lgpl.html>.
